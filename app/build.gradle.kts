@@ -137,6 +137,8 @@ dependencies {
 
     // Dual-engine IPTV playback for Mirnah (LibVLC fallback + FFmpeg LGPL audio codecs)
     implementation("org.videolan.android:libvlc-all:3.7.8")
+    // libvlc-all pulls legacy-support-v4 (fragment 1.0.0); upgrade to >=1.3.0 for ActivityResult lint.
+    implementation("androidx.fragment:fragment:1.8.6")
     val ffmpegLgpl = file("libs/media3-decoder-ffmpeg-lgpl.aar")
     if (ffmpegLgpl.exists()) implementation(files(ffmpegLgpl))
 
