@@ -697,9 +697,7 @@ private fun MirnahContent(
                                 if (eps.info.seasons.isEmpty()) {
                                     item(key = "eps_empty") { MirnahEmptyRow("لا توجد حلقات متاحة لهذا المسلسل") }
                                 } else {
-                                    val allSeriesEps = remember(eps.info) {
-                                        eps.info.seasons.flatMap { eps.info.episodes[it].orEmpty() }
-                                    }
+                                    val allSeriesEps = eps.info.seasons.flatMap { eps.info.episodes[it].orEmpty() }
                                     eps.info.seasons.forEach { season ->
                                         item(key = "season_$season") { MirnahSeasonHeader(season) }
                                         items(eps.info.episodes[season].orEmpty(), key = { "e${it.id}" }) { ep ->

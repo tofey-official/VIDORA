@@ -334,19 +334,6 @@ fun YtxTubeApp() {
     }
 
 
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> player.setBackground(true, pip.active)
-                androidx.lifecycle.Lifecycle.Event.ON_START -> player.setBackground(false, pip.active)
-                else -> Unit
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val stackBottom = navBottom.coerceAtLeast(8.dp) +
@@ -375,6 +362,19 @@ fun YtxTubeApp() {
 
     orientation.Bind(playerOpen && !AudioOnly.enabled && !player.isMusicMode)
     val pip = remember(activity) { PipController(activity as ComponentActivity) }
+
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, pip) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> player.setBackground(true, pip.active)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> player.setBackground(false, pip.active)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
     SideEffect {
         mainActivity?.playerHolder = player

@@ -75,11 +75,7 @@ class PlayerState(private val scope: CoroutineScope) {
     var mirnahStats by mutableStateOf<EngineStats?>(null)
         private set
 
-    private var mirnahStateJob: Job? = null
-    private var mirnahNoticesJob: Job? = null
-    private var lastMirnahResumeSaveAt = 0L
     private var mirnahPausedByBackground = false
-    private var mirnahEndedHandledForUrl: String? = null
 
     val isMirnah: Boolean
         get() = current?.let { isMirnahItem(it) } == true
@@ -958,7 +954,6 @@ class PlayerState(private val scope: CoroutineScope) {
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
     )
     private var mirnahCollectJob: kotlinx.coroutines.Job? = null
-    private var mirnahPausedByBackground = false
     private var mirnahLastSavedAtMs = 0L
     private var mirnahTracksLoadedForKey: String? = null
     private var mirnahEndedHandledForKey: String? = null

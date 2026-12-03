@@ -273,7 +273,7 @@ fun VideoContent(
             }
             Key.ChannelUp, Key.PageUp -> {
                 if (liveMirnah && state.mirnahLiveContext != null) {
-                    state.zapMirnah(1)
+                    state.zapMirnah(true)
                     controlsVisible = true
                     touched()
                     true
@@ -283,7 +283,7 @@ fun VideoContent(
             }
             Key.ChannelDown, Key.PageDown -> {
                 if (liveMirnah && state.mirnahLiveContext != null) {
-                    state.zapMirnah(-1)
+                    state.zapMirnah(false)
                     controlsVisible = true
                     touched()
                     true
@@ -293,7 +293,7 @@ fun VideoContent(
             }
             Key.MediaNext -> {
                 if (liveMirnah && state.mirnahLiveContext != null) {
-                    state.zapMirnah(1)
+                    state.zapMirnah(true)
                 } else if (state.current?.isLive != true) {
                     state.seekBy(10_000)
                 }
@@ -303,7 +303,7 @@ fun VideoContent(
             }
             Key.MediaPrevious -> {
                 if (liveMirnah && state.mirnahLiveContext != null) {
-                    state.zapMirnah(-1)
+                    state.zapMirnah(false)
                 } else if (state.current?.isLive != true) {
                     state.seekBy(-10_000)
                 }
@@ -717,7 +717,7 @@ fun VideoContent(
                                 backdrop = videoBackdrop,
                             ) {
                                 touched()
-                                state.zapMirnah(-1)
+                                state.zapMirnah(false)
                             }
                         }
                     } else {
@@ -757,7 +757,7 @@ fun VideoContent(
                                 backdrop = videoBackdrop,
                             ) {
                                 touched()
-                                state.zapMirnah(1)
+                                state.zapMirnah(true)
                             }
                         }
                     } else {

@@ -2081,7 +2081,7 @@ private fun VideoDetailsBlock(
                         flourish = Flourish.Pop,
                         shape = RoundedCornerShape(18.dp),
                         description = I18n.t("mirnah_next_channel", "القناة التالية"),
-                    ) { state.zapMirnah(1) }
+                    ) { state.zapMirnah(true) }
                 } else if (item.id.startsWith("mirnah_ep_") && state.mirnahSeriesContext != null) {
                     ActionPill(
                         icon = Icons.Rounded.SkipNext,
