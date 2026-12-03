@@ -27,6 +27,20 @@ import androidx.media3.session.MediaController
 import kotlin.math.min
 import kotlin.math.roundToInt
 import androidx.media3.session.SessionToken
+import com.tensei.ytxtube.mirnahplayer.BufferPreset
+import com.tensei.ytxtube.mirnahplayer.Combo
+import com.tensei.ytxtube.mirnahplayer.DecoderMode
+import com.tensei.ytxtube.mirnahplayer.EngineChoice
+import com.tensei.ytxtube.mirnahplayer.EngineKind
+import com.tensei.ytxtube.mirnahplayer.EngineStats
+import com.tensei.ytxtube.mirnahplayer.MirnahErrorText
+import com.tensei.ytxtube.mirnahplayer.MirnahPlaybackSession
+import com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs
+import com.tensei.ytxtube.mirnahplayer.Phase
+import com.tensei.ytxtube.mirnahplayer.PlayErrorKind
+import com.tensei.ytxtube.mirnahplayer.PlaybackPlanner
+import com.tensei.ytxtube.mirnahplayer.SessionState
+import com.tensei.ytxtube.mirnahplayer.TrackInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +57,35 @@ import kotlinx.coroutines.withContext
 class PlayerState(private val scope: CoroutineScope) {
     var controller by mutableStateOf<MediaController?>(null)
         internal set
+
+    // Mirnah dual-engine (ultra-tv ExoPlayer + FFmpeg + LibVLC) state
+    var mirnahSession by mutableStateOf<MirnahPlaybackSession?>(null)
+        private set
+    var mirnahSessionState by mutableStateOf(SessionState())
+        private set
+    var mirnahLiveContext by mutableStateOf<MirnahLiveContext?>(null)
+        private set
+    var mirnahSeriesContext by mutableStateOf<MirnahSeriesContext?>(null)
+        private set
+    var mirnahChannelDrawerOpen by mutableStateOf(false)
+    var mirnahAudioTracks by mutableStateOf<List<TrackInfo>>(emptyList())
+        private set
+    var mirnahSubtitleTracks by mutableStateOf<List<TrackInfo>>(emptyList())
+        private set
+    var mirnahStats by mutableStateOf<EngineStats?>(null)
+        private set
+
+    private var mirnahStateJob: Job? = null
+    private var mirnahNoticesJob: Job? = null
+    private var lastMirnahResumeSaveAt = 0L
+    private var mirnahPausedByBackground = false
+    private var mirnahEndedHandledForUrl: String? = null
+
+    val isMirnah: Boolean
+        get() = current?.let { isMirnahItem(it) } == true
+
+    private fun isMirnahItem(item: VideoItem): Boolean =
+        item.id.startsWith("mirnah_") && item.localUri?.startsWith("http") == true
 
 
     var current by mutableStateOf<VideoItem?>(null)
@@ -98,6 +141,14 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     fun skipNext() {
+        if (isMirnah) {
+            if (current?.isLive == true) {
+                zapMirnah(forward = true)
+            } else {
+                playNextMirnahEpisode()
+            }
+            return
+        }
 
         if (isMusicMode && musicQueue.isNotEmpty()) {
             openMusicQueue(musicQueue, 0, expanded)
@@ -111,6 +162,14 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     fun skipPrevious() {
+        if (isMirnah) {
+            if (current?.isLive == true) {
+                zapMirnah(forward = false)
+            } else {
+                seekTo(0L)
+            }
+            return
+        }
         val player = controller ?: return
         if (player.currentPosition > 3000) {
             player.seekTo(0)
@@ -120,11 +179,19 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     fun toggleLoop() {
+        if (isMirnah) {
+            if (current?.isLive == true) return
+            val next = !loopEnabled
+            loopEnabled = next
+            mirnahSession?.setLoop(next)
+            actionMessage = if (loopEnabled) I18n.t("loop_on", "Loop on") else I18n.t("loop_off", "Loop off")
+            return
+        }
         val player = controller ?: return
         val next = if (player.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
         player.repeatMode = next
         loopEnabled = next == Player.REPEAT_MODE_ONE
-        actionMessage = if (loopEnabled) "Loop on" else "Loop off"
+        actionMessage = if (loopEnabled) I18n.t("loop_on", "Loop on") else I18n.t("loop_off", "Loop off")
     }
     var speedPanelOpen by mutableStateOf(false)
 
@@ -239,8 +306,73 @@ class PlayerState(private val scope: CoroutineScope) {
         runCatching { applyVideoTrack() }
         if (expand) expanded = true
         if (current?.id == item.id && error == null) return
+        if (isMirnahItem(item)) {
+            if (!item.id.startsWith("mirnah_live_")) mirnahLiveContext = null
+            if (!item.id.startsWith("mirnah_ep_")) mirnahSeriesContext = null
+        } else {
+            mirnahLiveContext = null
+            mirnahSeriesContext = null
+        }
         known[item.id] = item
         show(item, startPlayback = true)
+    }
+
+    fun openMirnahLive(channel: XtLive, context: MirnahLiveContext, expand: Boolean = true) {
+        mirnahLiveContext = context
+        mirnahSeriesContext = null
+        mirnahChannelDrawerOpen = false
+        val item = channel.videoItem(context.xt)
+        isMusicMode = false
+        AudioOnly.set(false)
+        if (expand) expanded = true
+        if (current?.id == item.id && error == null) return
+        known[item.id] = item
+        show(item, startPlayback = true)
+    }
+
+    fun openMirnahEpisode(episode: XtEpisode, context: MirnahSeriesContext, expand: Boolean = true) {
+        mirnahSeriesContext = context
+        mirnahLiveContext = null
+        mirnahChannelDrawerOpen = false
+        val item = episode.videoItem(context.xt, context.series)
+        isMusicMode = false
+        AudioOnly.set(false)
+        if (expand) expanded = true
+        if (current?.id == item.id && error == null) return
+        known[item.id] = item
+        show(item, startPlayback = true)
+    }
+
+    fun zapMirnah(forward: Boolean) {
+        val ctx = mirnahLiveContext ?: return
+        val currentId = current?.id?.removePrefix("mirnah_live_") ?: return
+        val list = ctx.currentCategoryId?.let { ctx.channelsByCategory[it] }.orEmpty()
+            .ifEmpty { ctx.allChannels }
+        if (list.size <= 1) return
+        val idx = list.indexOfFirst { it.id == currentId }
+        val nextIdx = if (idx < 0) 0 else if (forward) (idx + 1) % list.size else (idx - 1 + list.size) % list.size
+        val next = list[nextIdx]
+        Net.prewarm(ctx.xt.prewarmUrl())
+        selectMirnahChannel(next, ctx.currentCategoryId)
+        actionMessage = next.name
+    }
+
+    fun selectMirnahChannel(channel: XtLive, categoryId: String?) {
+        val ctx = mirnahLiveContext ?: return
+        val updated = ctx.copy(currentCategoryId = categoryId)
+        Net.prewarm(ctx.xt.prewarmUrl())
+        openMirnahLive(channel, updated, expand = expanded)
+    }
+
+    private fun playNextMirnahEpisode(): Boolean {
+        val ctx = mirnahSeriesContext ?: return false
+        val curId = current?.id?.removePrefix("mirnah_ep_") ?: return false
+        val idx = ctx.episodes.indexOfFirst { it.id == curId }
+        val next = if (idx >= 0) ctx.episodes.getOrNull(idx + 1) else null
+        if (next == null) return false
+        actionMessage = "${I18n.t("up_next", "التالي")}: ${next.title.ifBlank { "الحلقة ${next.number}" }}"
+        openMirnahEpisode(next, ctx, expand = expanded)
+        return true
     }
 
     fun openMusic(item: VideoItem, expand: Boolean = true) {
@@ -304,6 +436,27 @@ class PlayerState(private val scope: CoroutineScope) {
         speedPanelOpen = false
         videoZoom = 1f
         portraitFullscreen = false
+        if (isMirnahItem(item)) {
+            controller?.run { stop(); clearMediaItems() }
+            queue = emptyList()
+            details = VideoDetails(
+                item = item,
+                description = "",
+                likes = 0,
+                dislikes = -1,
+                subscribers = 0,
+                related = emptyList(),
+                playable = true,
+                quality = null,
+                qualities = emptyList(),
+                aspect = null,
+            )
+            loading = false
+            isBuffering = true
+            if (startPlayback) startMirnahPlayback(item)
+            return
+        }
+        releaseMirnahSession()
         if (item.localUri != null) {
 
             details = VideoDetails(
@@ -801,9 +954,257 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
 
-    fun retry() = current?.let { item -> StreamCache.invalidate(item.id); current = null; open(item) }
+    private val mirnahScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
+    )
+    private var mirnahCollectJob: kotlinx.coroutines.Job? = null
+    private var mirnahPausedByBackground = false
+    private var mirnahLastSavedAtMs = 0L
+    private var mirnahTracksLoadedForKey: String? = null
+    private var mirnahEndedHandledForKey: String? = null
+
+    private fun ensureMirnahSession(): com.tensei.ytxtube.mirnahplayer.MirnahPlaybackSession {
+        mirnahSession?.let { return it }
+        val ctx = YTXTubeApplication.appContext
+        MirnahEngineHost.init(ctx)
+        val session = com.tensei.ytxtube.mirnahplayer.MirnahPlaybackSession(
+            ctx = ctx,
+            scope = mirnahScope,
+            deviceProfile = MirnahEngineHost.deviceProfile,
+            memory = MirnahEngineHost.channelMemory,
+        )
+        MirnahEngineHost.registerSession(session)
+        session.appForeground = !wantBackground
+        mirnahSession = session
+        mirnahCollectJob?.cancel()
+        mirnahCollectJob = mirnahScope.launch {
+            launch {
+                session.state.collect { st ->
+                    mirnahSessionState = st
+                    syncMirnahState(st)
+                }
+            }
+            launch {
+                session.notices.collect { notice ->
+                    actionMessage = com.tensei.ytxtube.mirnahplayer.MirnahErrorText.noticeText(notice)
+                }
+            }
+        }
+        return session
+    }
+
+    private fun syncMirnahState(st: com.tensei.ytxtube.mirnahplayer.SessionState) {
+        if (!isMirnah) return
+        if (st.videoAspect > 0.1f) videoAspect = st.videoAspect
+        when (st.phase) {
+            com.tensei.ytxtube.mirnahplayer.Phase.LOADING -> {
+                loading = !st.hasPicture
+                isBuffering = true
+                error = null
+            }
+            com.tensei.ytxtube.mirnahplayer.Phase.PLAYING -> {
+                loading = false
+                isBuffering = st.buffering
+                error = null
+                refreshMirnahTracks()
+            }
+            com.tensei.ytxtube.mirnahplayer.Phase.ENDED -> {
+                loading = false
+                isBuffering = false
+                isPlaying = false
+                val item = current
+                if (item != null && !item.isLive && autoPlayEnabled && !loopEnabled && mirnahEndedHandledForKey != item.id) {
+                    mirnahEndedHandledForKey = item.id
+                    if (item.id.startsWith("mirnah_ep_")) {
+                        playNextMirnahEpisode()
+                    }
+                }
+            }
+            com.tensei.ytxtube.mirnahplayer.Phase.ERROR -> {
+                loading = false
+                isBuffering = false
+                isPlaying = false
+                val live = current?.isLive == true
+                val kind = st.error ?: com.tensei.ytxtube.mirnahplayer.PlayErrorKind.UNKNOWN
+                error = com.tensei.ytxtube.mirnahplayer.MirnahErrorText.message(kind, st.errorHttp, live)
+            }
+        }
+    }
+
+    private fun startMirnahPlayback(item: VideoItem) {
+        controller?.run {
+            stop()
+            clearMediaItems()
+        }
+        mirnahPausedByBackground = false
+        mirnahLastSavedAtMs = 0L
+        mirnahTracksLoadedForKey = null
+        mirnahEndedHandledForKey = null
+        mirnahAudioTracks = emptyList()
+        mirnahSubtitleTracks = emptyList()
+        mirnahStats = null
+
+        val url = item.localUri.orEmpty()
+        if (url.isBlank()) {
+            loading = false
+            isBuffering = false
+            isPlaying = false
+            error = com.tensei.ytxtube.mirnahplayer.MirnahErrorText.message(
+                com.tensei.ytxtube.mirnahplayer.PlayErrorKind.NOT_FOUND,
+                null,
+                item.isLive,
+            )
+            return
+        }
+
+        val session = ensureMirnahSession()
+        val resume = if (item.isLive) 0L else ResumeStore.startPosition(item.id)
+        loading = true
+        isBuffering = true
+        error = null
+        positionMs = resume
+        bufferedMs = 0L
+        durationMs = if (item.isLive) 0L else (item.durationSec * 1000L).coerceAtLeast(0L)
+        val effectiveLoop = !item.isLive && loopEnabled
+        if (item.isLive) loopEnabled = false
+
+        session.start(
+            url = url,
+            channelKey = item.id,
+            isLive = item.isLive,
+            resumeMs = resume,
+            speed = if (item.isLive) 1f else speed,
+            loop = effectiveLoop,
+        )
+    }
+
+    private fun saveMirnahResume(force: Boolean) {
+        val item = current ?: return
+        if (!isMirnahItem(item) || item.isLive) return
+        val s = mirnahSession ?: return
+        val dur = s.durationMs.takeIf { it > 0 } ?: (item.durationSec * 1000L)
+        if (dur <= 0L) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && now - mirnahLastSavedAtMs < 5_000L) return
+        mirnahLastSavedAtMs = now
+        ResumeStore.save(item.id, s.positionMs.coerceAtLeast(0L), dur)
+    }
+
+    private fun releaseMirnahSession() {
+        mirnahCollectJob?.cancel()
+        mirnahCollectJob = null
+        mirnahPausedByBackground = false
+        mirnahTracksLoadedForKey = null
+        mirnahEndedHandledForKey = null
+        mirnahSession?.let { s ->
+            saveMirnahResume(force = true)
+            s.release()
+        }
+        mirnahSession = null
+        mirnahSessionState = com.tensei.ytxtube.mirnahplayer.SessionState()
+        mirnahAudioTracks = emptyList()
+        mirnahSubtitleTracks = emptyList()
+        mirnahStats = null
+        mirnahChannelDrawerOpen = false
+    }
+
+    fun pausePlayback() {
+        if (isMirnah) {
+            mirnahSession?.pause()
+            saveMirnahResume(force = true)
+        } else {
+            controller?.pause()
+        }
+    }
+
+    fun setMirnahEngine(choice: com.tensei.ytxtube.mirnahplayer.EngineChoice) {
+        com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs.setEngineChoice(choice)
+        val decoder = com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs.decoderMode
+        when (choice) {
+            com.tensei.ytxtube.mirnahplayer.EngineChoice.AUTO -> {
+                val remembered = current?.id?.let { MirnahEngineHost.channelMemory.combo(it) }
+                val target = com.tensei.ytxtube.mirnahplayer.PlaybackPlanner.initial(choice, decoder, remembered)
+                mirnahSession?.switchTo(target, persistForChannel = false)
+            }
+            com.tensei.ytxtube.mirnahplayer.EngineChoice.EXO -> {
+                mirnahSession?.switchTo(
+                    com.tensei.ytxtube.mirnahplayer.Combo(com.tensei.ytxtube.mirnahplayer.EngineKind.EXO, decoder),
+                    persistForChannel = true,
+                )
+            }
+            com.tensei.ytxtube.mirnahplayer.EngineChoice.VLC -> {
+                mirnahSession?.switchTo(
+                    com.tensei.ytxtube.mirnahplayer.Combo(com.tensei.ytxtube.mirnahplayer.EngineKind.VLC, decoder),
+                    persistForChannel = true,
+                )
+            }
+        }
+    }
+
+    fun setMirnahDecoder(mode: com.tensei.ytxtube.mirnahplayer.DecoderMode) {
+        com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs.setDecoderMode(mode)
+        val eng = mirnahSessionState.combo.engine
+        mirnahSession?.switchTo(com.tensei.ytxtube.mirnahplayer.Combo(eng, mode), persistForChannel = true)
+    }
+
+    fun setMirnahBuffer(preset: com.tensei.ytxtube.mirnahplayer.BufferPreset) {
+        com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs.setBufferPreset(preset)
+        mirnahSession?.setBufferPreset(preset)
+    }
+
+    fun setMirnahMaxQuality(enabled: Boolean) {
+        com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs.setMaxQuality(enabled)
+        if (isMirnah) {
+            if (current?.isLive == true) mirnahSession?.retry() else mirnahSession?.reload()
+        }
+    }
+
+    fun refreshMirnahTracks() {
+        val s = mirnahSession ?: return
+        mirnahAudioTracks = s.audioTracks()
+        mirnahSubtitleTracks = s.subtitleTracks()
+        mirnahStats = s.stats()
+    }
+
+    fun setMirnahAudioTrack(id: String) {
+        val s = mirnahSession ?: return
+        s.selectAudio(id)
+        refreshMirnahTracks()
+        val label = mirnahAudioTracks.firstOrNull { it.id == id }?.label
+        actionMessage = if (label != null) "${I18n.t("audio_track", "المسار الصوتي")}: $label" else I18n.t("audio_track", "المسار الصوتي")
+    }
+
+    fun setMirnahSubtitleTrack(id: String?) {
+        val s = mirnahSession ?: return
+        s.selectSubtitle(id)
+        refreshMirnahTracks()
+        val label = id?.let { target -> mirnahSubtitleTracks.firstOrNull { it.id == target }?.label }
+        actionMessage = if (label != null) "${I18n.t("captions", "الترجمة")}: $label" else I18n.t("captions_off", "الترجمة متوقفة")
+    }
+
+    fun retry() {
+        if (isMirnah) {
+            error = null
+            loading = true
+            val s = mirnahSession
+            if (s != null) s.retry() else current?.let { item -> current = null; open(item) }
+            return
+        }
+        current?.let { item -> StreamCache.invalidate(item.id); current = null; open(item) }
+    }
 
     fun togglePlay() {
+        if (isMirnah) {
+            val s = mirnahSession ?: return
+            if (s.isPlaying) {
+                s.pause()
+                saveMirnahResume(force = true)
+            } else {
+                s.play()
+            }
+            syncFromPlayer()
+            return
+        }
         val player = controller ?: return
         if (player.isPlaying) player.pause() else {
             if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
@@ -814,6 +1215,13 @@ class PlayerState(private val scope: CoroutineScope) {
 
 
     fun seekBy(deltaMs: Long): Long {
+        if (isMirnah) {
+            if (current?.isLive == true) return 0L
+            val s = mirnahSession ?: return 0L
+            val from = s.positionMs.coerceAtLeast(0L)
+            seekTo(from + deltaMs)
+            return positionMs - from
+        }
         val player = controller ?: return 0L
         val from = player.currentPosition
         seekTo(from + deltaMs)
@@ -821,6 +1229,17 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     fun seekTo(ms: Long) {
+        if (isMirnah) {
+            if (current?.isLive == true) return
+            val s = mirnahSession ?: return
+            val dur = s.durationMs.takeIf { it > 0 } ?: ((current?.durationSec ?: 0L) * 1000L)
+            val max = dur.takeIf { it > 0 } ?: Long.MAX_VALUE
+            val target = ms.coerceIn(0L, max)
+            positionMs = target
+            s.seekTo(target)
+            saveMirnahResume(force = true)
+            return
+        }
         val player = controller ?: return
         val max = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         val target = ms.coerceIn(0L, max)
@@ -830,6 +1249,14 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun beginScrubDragging() {
         if (scrubDragging) return
+        if (isMirnah) {
+            if (current?.isLive == true) return
+            val s = mirnahSession
+            resumePlayAfterScrub = s?.isPlaying == true
+            if (resumePlayAfterScrub) s?.pause()
+            scrubDragging = true
+            return
+        }
         val player = controller
         resumePlayAfterScrub = player?.isPlaying == true
         if (resumePlayAfterScrub) player?.pause()
@@ -839,6 +1266,16 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun endScrubDragging(seekMs: Long? = null) {
         if (!scrubDragging) return
+        if (isMirnah) {
+            val s = mirnahSession
+            val resume = resumePlayAfterScrub
+            resumePlayAfterScrub = false
+            scrubDragging = false
+            scrubPreviewMs = null
+            if (seekMs != null) seekTo(seekMs)
+            if (resume) s?.play()
+            return
+        }
         val player = controller
         val resume = resumePlayAfterScrub
         resumePlayAfterScrub = false
@@ -850,6 +1287,16 @@ class PlayerState(private val scope: CoroutineScope) {
 
 
     fun beginHoldSpeed(): Boolean {
+        if (isMirnah) {
+            if (current?.isLive == true) return false
+            val s = mirnahSession ?: return false
+            if (scrubDragging || speedBeforeHold != null) return false
+            if (!s.isPlaying) return false
+            speedBeforeHold = speed
+            holdSpeedActive = true
+            previewSpeed(2f)
+            return true
+        }
         val player = controller ?: return false
         if (scrubDragging || speedBeforeHold != null) return false
         if (!player.isPlaying) return false
@@ -868,8 +1315,14 @@ class PlayerState(private val scope: CoroutineScope) {
 
 
     fun previewSpeed(value: Float) {
-        val player = controller ?: return
         val s = PlaybackSpeed.snap(value)
+        if (isMirnah) {
+            if (current?.isLive == true) return
+            mirnahSession?.setSpeed(s)
+            speed = s
+            return
+        }
+        val player = controller ?: return
         if (player.playbackParameters.speed != s) player.setPlaybackSpeed(s)
         speed = s
     }
@@ -900,9 +1353,26 @@ class PlayerState(private val scope: CoroutineScope) {
 
 
 
-    fun setBackground(background: Boolean) {
-        if (wantBackground == background) return
-        wantBackground = background
+    fun setBackground(background: Boolean, pipActive: Boolean = false) {
+        val bg = background && !pipActive
+        if (isMirnah) {
+            wantBackground = bg
+            val session = mirnahSession ?: return
+            session.appForeground = !bg
+            if (bg) {
+                if (session.isPlaying) {
+                    mirnahPausedByBackground = true
+                    session.pause()
+                }
+                saveMirnahResume(force = true)
+            } else if (mirnahPausedByBackground) {
+                mirnahPausedByBackground = false
+                session.play()
+            }
+            return
+        }
+        if (wantBackground == bg) return
+        wantBackground = bg
         if (isMusicMode) return
         applyVideoTrack()
     }
@@ -934,6 +1404,9 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun close() {
         loadJob?.cancel()
+        releaseMirnahSession()
+        mirnahLiveContext = null
+        mirnahSeriesContext = null
         controller?.run { stop(); clearMediaItems() }
         queue = emptyList()
         expanded = false
@@ -979,6 +1452,27 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     internal fun syncFromPlayer() {
+        if (isMirnah) {
+            val s = mirnahSession ?: return
+            val st = mirnahSessionState
+            isPlaying = s.isPlaying
+            isBuffering = st.phase == com.tensei.ytxtube.mirnahplayer.Phase.LOADING || st.buffering
+            positionMs = s.positionMs.coerceAtLeast(0L)
+            bufferedMs = s.bufferedMs.coerceAtLeast(0L)
+            val rawDur = s.durationMs.takeIf { it > 0 } ?: ((current?.durationSec ?: 0L) * 1000L)
+            durationMs = if (current?.isLive == true) 0L else rawDur.coerceAtLeast(0L)
+            if (st.videoAspect > 0.1f) videoAspect = st.videoAspect
+            mirnahStats = s.stats()
+            if (st.phase == com.tensei.ytxtube.mirnahplayer.Phase.PLAYING) {
+                val trackKey = "${current?.id}:${st.combo.engine}"
+                if (mirnahTracksLoadedForKey != trackKey) {
+                    refreshMirnahTracks()
+                    mirnahTracksLoadedForKey = trackKey
+                }
+                saveMirnahResume(force = false)
+            }
+            return
+        }
         val player = controller ?: return
         isPlaying = player.isPlaying
 
@@ -1150,8 +1644,8 @@ fun rememberPlayerState(): PlayerState {
         }
     }
 
-    LaunchedEffect(state.isPlaying) {
-        while (isActive && state.isPlaying) {
+    LaunchedEffect(state.isPlaying, state.isMirnah, state.current?.id, state.error) {
+        while (isActive && (state.isPlaying || (state.isMirnah && state.current != null && state.error == null))) {
             state.syncFromPlayer()
             delay(250)
         }

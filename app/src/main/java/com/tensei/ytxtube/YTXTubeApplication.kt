@@ -51,6 +51,7 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         SponsorBlock.init(this)
         SearchHistory.init(this)
         Downloads.init(this)
+        MirnahEngineHost.init(this)
 
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
             object : android.net.ConnectivityManager.NetworkCallback() {

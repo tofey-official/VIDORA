@@ -69,7 +69,7 @@ fun SpeedSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
         state.commitSpeed(value)
     }
 
-    PlayerGlassSheet("Playback speed", backdrop, onDismiss) {
+    PlayerGlassSheet(I18n.t("playback_speed", "Playback speed"), backdrop, onDismiss) {
         Row(
             Modifier.fillMaxWidth().padding(bottom = 10.dp),
             horizontalArrangement = Arrangement.Center,
@@ -109,7 +109,7 @@ fun SpeedSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
                     SpeedChip(
                         label = PlaybackSpeed.label(speed) + "×",
                         selected = abs(value - speed) < 0.001f,
-                        caption = if (speed == 1f) "Normal" else null,
+                        caption = if (speed == 1f) I18n.t("normal", "Normal") else null,
                         modifier = Modifier.weight(1f),
                     ) { apply(speed) }
                 }
@@ -127,9 +127,9 @@ fun SpeedSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Remember speed", fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+                Text(I18n.t("remember_speed", "Remember speed"), fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "Use this speed for every video",
+                    I18n.t("remember_speed_sub", "Use this speed for every video"),
                     color = c.onSurfaceVariant,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -172,9 +172,38 @@ private fun SpeedStepButton(
 @Composable
 fun AudioTrackSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Unit) {
     val c = MaterialTheme.colorScheme
+    if (state.isMirnah) {
+        LaunchedEffect(Unit) { state.refreshMirnahTracks() }
+        val tracks = state.mirnahAudioTracks
+        PlayerGlassSheet(I18n.t("audio_track", "Audio track"), backdrop, onDismiss) {
+            if (tracks.isEmpty()) {
+                Text(
+                    I18n.t("audio_track_none", "No alternate audio tracks for this video."),
+                    color = c.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 12.dp),
+                )
+            } else {
+                tracks.forEach { track ->
+                    TrackRow(
+                        title = track.label,
+                        detail = track.language?.uppercase(),
+                        selected = track.selected,
+                        icon = Icons.Rounded.Headphones,
+                    ) {
+                        state.setMirnahAudioTrack(track.id)
+                        onDismiss()
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        return
+    }
     LaunchedEffect(Unit) { state.refreshTracks() }
     val activeKey = state.audioOptions.firstOrNull { it.key == AudioTrackPreference.key }?.key
-    PlayerGlassSheet("Audio track", backdrop, onDismiss) {
+    PlayerGlassSheet(I18n.t("audio_track", "Audio track"), backdrop, onDismiss) {
         Text(
             "Original audio is the default for every show, so dubs never take over.",
             color = c.onSurfaceVariant,
@@ -184,7 +213,7 @@ fun AudioTrackSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () -> Uni
         )
 
         TrackRow(
-            title = "Original",
+            title = I18n.t("original", "Original"),
             detail = "The creator's own audio track",
             selected = activeKey == null,
             icon = Icons.Rounded.Headphones,

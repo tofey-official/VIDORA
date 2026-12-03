@@ -307,11 +307,96 @@ fun SubtitlesSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
+    if (player.isMirnah) {
+        LaunchedEffect(Unit) { player.refreshMirnahTracks() }
+        val mirnahSubs = player.mirnahSubtitleTracks
+        val isOff = mirnahSubs.none { it.selected }
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = c.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+            ) {
+                Text(I18n.t("captions", "Captions / Subtitles"), fontFamily = RoundedHeavy, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pressable {
+                            player.setMirnahSubtitleTrack(null)
+                            onDismiss()
+                        }
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isOff) c.surfaceContainerHigh else Color.Transparent)
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.SubtitlesOff, contentDescription = null, tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text(I18n.t("off", "Off"), fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, color = c.onSurface, modifier = Modifier.weight(1f))
+                    if (isOff) {
+                        Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = c.primary, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+                Spacer(Modifier.height(4.dp))
+                if (mirnahSubs.isEmpty()) {
+                    Text(
+                        I18n.t("captions_empty", "No captions available for this video."),
+                        color = c.onSurfaceVariant,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        mirnahSubs.forEach { track ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .pressable {
+                                        player.setMirnahSubtitleTrack(track.id)
+                                        onDismiss()
+                                    }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (track.selected) c.surfaceContainerHigh else Color.Transparent)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Subtitles,
+                                    contentDescription = null,
+                                    tint = if (track.selected) c.primary else c.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(track.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = c.onSurface, modifier = Modifier.weight(1f))
+                                if (track.selected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = c.primary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     val videoId = player.current?.id
     var info by remember(videoId) { mutableStateOf(videoId?.let { StreamCache.get(it) }) }
 
     LaunchedEffect(videoId) {
-        if (info == null && videoId != null) {
+        if (!player.isMirnah && info == null && videoId != null) {
             info = withContext(Dispatchers.IO) { runCatching { StreamCache.getOrLoad(videoId) }.getOrNull() }
         }
     }

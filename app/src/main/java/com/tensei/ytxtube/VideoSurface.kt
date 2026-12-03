@@ -5,6 +5,7 @@ import android.util.Log
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -13,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
+import com.tensei.ytxtube.mirnahplayer.MirnahPlaybackSession
 
 
 val LocalVideoSurface = androidx.compose.runtime.staticCompositionLocalOf<@Composable (Modifier) -> Unit> { { m -> VideoSurface(null, m) } }
@@ -88,4 +90,32 @@ fun VideoSurface(player: Player?, modifier: Modifier = Modifier) {
         val surface = SharedVideoTexture.surface ?: return@LaunchedEffect
         player?.setVideoSurface(surface)
     }
+}
+
+/**
+ * Hosts [MirnahPlaybackSession]'s active engine view (ExoPlayer PlayerView or LibVLC VLCVideoLayout)
+ * inside Compose while safely detaching/reattaching across MiniPlayer, PlayerScreen, Fullscreen, and PiP.
+ */
+@Composable
+fun MirnahVideoSurface(session: MirnahPlaybackSession?, modifier: Modifier = Modifier) {
+    if (session == null) return
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            FrameLayout(context).apply {
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        session.attachToHost(this@apply)
+                    }
+                    override fun onViewDetachedFromWindow(v: View) {
+                        session.prepareDetach()
+                    }
+                })
+                session.attachToHost(this)
+            }
+        },
+        update = { host ->
+            if (host.isAttachedToWindow) session.attachToHost(host)
+        },
+    )
 }

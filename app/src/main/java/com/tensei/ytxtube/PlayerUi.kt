@@ -83,8 +83,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -92,12 +94,15 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -457,6 +462,14 @@ fun PlayerScreen(
                 )
             }
         }
+        if (!state.fullscreen && state.isMirnah && state.mirnahChannelDrawerOpen) {
+            MirnahChannelDrawer(
+                state = state,
+                fullscreen = false,
+                backdrop = null,
+                onDismiss = { state.mirnahChannelDrawerOpen = false },
+            )
+        }
     }
 }
 
@@ -611,6 +624,63 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
 private fun PlayerActions(state: PlayerState) {
     val context = LocalContext.current
     val item = state.current
+    if (state.isMirnah && item != null) {
+        Row(
+            Modifier
+                .padding(top = 12.dp)
+                .bleed(20.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (item.isLive && state.mirnahLiveContext != null) {
+                ActionPill(
+                    icon = Icons.Rounded.LiveTv,
+                    label = I18n.t("mirnah_channels", "قائمة القنوات"),
+                    active = state.mirnahChannelDrawerOpen,
+                    flourish = Flourish.Pop,
+                    shape = RoundedCornerShape(18.dp),
+                    description = I18n.t("mirnah_channels", "قائمة القنوات"),
+                ) { state.mirnahChannelDrawerOpen = true }
+            }
+            ActionPill(
+                icon = Icons.Rounded.Headphones,
+                label = I18n.t("audio_track", "المسار الصوتي"),
+                active = false,
+                flourish = Flourish.Pop,
+                shape = RoundedCornerShape(18.dp),
+                description = I18n.t("audio_track", "المسار الصوتي"),
+            ) { state.sheet = PlayerSheet.Audio }
+            ActionPill(
+                icon = Icons.Rounded.Subtitles,
+                label = I18n.t("captions", "الترجمة"),
+                active = false,
+                flourish = Flourish.Pop,
+                shape = RoundedCornerShape(18.dp),
+                description = I18n.t("captions", "الترجمة"),
+            ) { state.sheet = PlayerSheet.Subtitles }
+            ActionPill(
+                icon = Icons.Rounded.Settings,
+                label = I18n.t("playback_settings", "إعدادات التشغيل"),
+                active = false,
+                flourish = Flourish.Pop,
+                shape = RoundedCornerShape(18.dp),
+                description = I18n.t("playback_settings", "إعدادات التشغيل"),
+            ) { state.sheet = PlayerSheet.Settings }
+            ActionPill(
+                icon = Icons.Rounded.Refresh,
+                label = I18n.t("mirnah_reload", "إعادة تحميل البث"),
+                active = false,
+                flourish = Flourish.Pop,
+                shape = RoundedCornerShape(18.dp),
+                description = I18n.t("mirnah_reload", "إعادة تحميل البث"),
+            ) {
+                if (item.isLive) state.mirnahSession?.retry() else state.mirnahSession?.reload()
+            }
+        }
+        return
+    }
     Row(
         Modifier
             .padding(top = 10.dp)
@@ -1033,11 +1103,15 @@ private fun RowScope.MiniDetails(state: PlayerState, interactive: Boolean) {
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    item.channel,
+                    if (state.isMirnah && item.isLive) {
+                        listOfNotNull(I18n.t("mirnah_live", "مباشر"), item.channel.ifBlank { null }).joinToString(" · ")
+                    } else {
+                        item.channel
+                    },
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    color = c.onSurfaceVariant.copy(alpha = 0.9f),
+                    color = if (state.isMirnah && item.isLive) Color(0xFFFF453A) else c.onSurfaceVariant.copy(alpha = 0.9f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1084,24 +1158,26 @@ private fun RowScope.MiniDetails(state: PlayerState, interactive: Boolean) {
         }
 
 
-        val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
-        Box(
-            Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .height(3.dp)
-                .background(c.onSurface.copy(alpha = 0.1f))
-        ) {
+        if (state.durationMs > 0 && !(state.isMirnah && item.isLive)) {
+            val progress = (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
             Box(
                 Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(progress)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color(0xFFFF2D55), Color(0xFFFF0000)),
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(c.onSurface.copy(alpha = 0.1f))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(progress)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xFFFF2D55), Color(0xFFFF0000)),
+                            ),
                         ),
-                    ),
-            )
+                )
+            }
         }
     }
 }
@@ -1910,14 +1986,16 @@ private fun androidx.compose.foundation.layout.BoxScope.BitChordMiniDetails(
         }
     }
 
-    val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
-    Box(
-        Modifier
-            .align(Alignment.BottomStart)
-            .fillMaxWidth(progress)
-            .height(2.dp)
-            .background(c.primary),
-    )
+    if (state.durationMs > 0 && !(state.isMirnah && state.current?.isLive == true)) {
+        val progress = (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
+        Box(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth(progress)
+                .height(2.dp)
+                .background(c.primary),
+        )
+    }
 }
 
 @Composable
@@ -1943,6 +2021,81 @@ private fun VideoDetailsBlock(
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(6.dp))
+        if (state.isMirnah) {
+            val st = state.mirnahSessionState
+            val mStats = state.mirnahStats
+            val kindLabel = when {
+                item.isLive -> I18n.t("mirnah_iptv_live", "بث تلفزيوني مباشر")
+                item.id.startsWith("mirnah_ep_") -> I18n.t("mirnah_series", "مسلسل / حلقة")
+                else -> I18n.t("mirnah_vod", "فيلم / حسب الطلب")
+            }
+            val meta = listOfNotNull(
+                kindLabel,
+                st.combo.engine.name,
+                mStats?.resolution,
+                st.hdr,
+            ).joinToString(" · ")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.isLive) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFFF2D55)),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(meta, color = c.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    ChannelAvatar(item.avatar ?: item.thumbnail, item.channel.ifBlank { item.title }, size = 46)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            item.channel.ifBlank { "Mirnah" },
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val codecText = listOfNotNull(mStats?.videoCodec, mStats?.audioCodec)
+                            .takeIf { it.isNotEmpty() }
+                            ?.joinToString(" / ")
+                        if (codecText != null) {
+                            Text(
+                                codecText,
+                                color = c.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                if (item.isLive && state.mirnahLiveContext != null) {
+                    ActionPill(
+                        icon = Icons.Rounded.SkipNext,
+                        label = I18n.t("mirnah_next_channel", "القناة التالية"),
+                        active = false,
+                        flourish = Flourish.Pop,
+                        shape = RoundedCornerShape(18.dp),
+                        description = I18n.t("mirnah_next_channel", "القناة التالية"),
+                    ) { state.zapMirnah(1) }
+                } else if (item.id.startsWith("mirnah_ep_") && state.mirnahSeriesContext != null) {
+                    ActionPill(
+                        icon = Icons.Rounded.SkipNext,
+                        label = I18n.t("mirnah_next_episode", "الحلقة التالية"),
+                        active = false,
+                        flourish = Flourish.Pop,
+                        shape = RoundedCornerShape(18.dp),
+                        description = I18n.t("mirnah_next_episode", "الحلقة التالية"),
+                    ) { state.skipNext() }
+                }
+            }
+            PlayerActions(state)
+            return
+        }
         val stats = listOfNotNull(
             item.views.takeIf { it >= 0 }?.let { "${formatCount(it)} views" },
             item.uploaded?.ifBlank { null },

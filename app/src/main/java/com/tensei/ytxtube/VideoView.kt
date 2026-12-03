@@ -73,18 +73,29 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ZoomIn
+import com.tensei.ytxtube.mirnahplayer.BufferPreset
+import com.tensei.ytxtube.mirnahplayer.DecoderMode
+import com.tensei.ytxtube.mirnahplayer.EngineChoice
+import com.tensei.ytxtube.mirnahplayer.EngineKind
+import com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -252,6 +263,7 @@ fun VideoContent(
     }
     val tvKeys = Modifier.onPreviewKeyEvent { e ->
         if (!TvMode.isTv || !interactive || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        val liveMirnah = state.isMirnah && state.current?.isLive == true
         when (e.key) {
             Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
                 state.togglePlay()
@@ -259,16 +271,60 @@ fun VideoContent(
                 touched()
                 true
             }
-            Key.MediaNext, Key.MediaFastForward -> {
-                state.seekBy(10_000)
+            Key.ChannelUp, Key.PageUp -> {
+                if (liveMirnah && state.mirnahLiveContext != null) {
+                    state.zapMirnah(1)
+                    controlsVisible = true
+                    touched()
+                    true
+                } else {
+                    false
+                }
+            }
+            Key.ChannelDown, Key.PageDown -> {
+                if (liveMirnah && state.mirnahLiveContext != null) {
+                    state.zapMirnah(-1)
+                    controlsVisible = true
+                    touched()
+                    true
+                } else {
+                    false
+                }
+            }
+            Key.MediaNext -> {
+                if (liveMirnah && state.mirnahLiveContext != null) {
+                    state.zapMirnah(1)
+                } else if (state.current?.isLive != true) {
+                    state.seekBy(10_000)
+                }
                 controlsVisible = true
                 touched()
                 true
             }
-            Key.MediaPrevious, Key.MediaRewind -> {
-                state.seekBy(-10_000)
+            Key.MediaPrevious -> {
+                if (liveMirnah && state.mirnahLiveContext != null) {
+                    state.zapMirnah(-1)
+                } else if (state.current?.isLive != true) {
+                    state.seekBy(-10_000)
+                }
                 controlsVisible = true
                 touched()
+                true
+            }
+            Key.MediaFastForward -> {
+                if (state.current?.isLive != true) {
+                    state.seekBy(10_000)
+                    controlsVisible = true
+                    touched()
+                }
+                true
+            }
+            Key.MediaRewind -> {
+                if (state.current?.isLive != true) {
+                    state.seekBy(-10_000)
+                    controlsVisible = true
+                    touched()
+                }
                 true
             }
             else -> {
@@ -410,7 +466,7 @@ fun VideoContent(
                 up.consume()
                 val x = up.position.x / size.width
                 val side = if (x < 0.4f) -1 else if (x > 0.6f) 1 else 0
-                if (burstActive && side == burstSide) { seekStep(side); return@awaitEachGesture }
+                if (burstActive && side == burstSide && state.current?.isLive != true) { seekStep(side); return@awaitEachGesture }
                 burstActive = false
                 val inSeekWindow = seekWindow?.isActive == true
                 seekWindow?.cancel()
@@ -420,7 +476,7 @@ fun VideoContent(
                     } else {
                         toggleControls()
                     }
-                } else if (inSeekWindow && side == pendingSide && up.uptimeMillis - pendingAt < doubleTapMs) {
+                } else if (state.current?.isLive != true && inSeekWindow && side == pendingSide && up.uptimeMillis - pendingAt < doubleTapMs) {
                     controlsVisible = false
                     burstSide = side
                     burstSeconds = 0
@@ -517,10 +573,20 @@ fun VideoContent(
 
         val error = state.error
         if (error != null) {
-            ErrorPanel(error, onRetry = state::retry, onCollapse = onCollapse)
+            val isMirnahErr = state.isMirnah
+            val targetAltEngine = if (state.mirnahSessionState.combo.engine == EngineKind.VLC) EngineChoice.EXO else EngineChoice.VLC
+            val altLabel = if (targetAltEngine == EngineChoice.VLC) "LibVLC" else "ExoPlayer"
+            ErrorPanel(
+                message = error,
+                onRetry = state::retry,
+                onCollapse = onCollapse,
+                secondaryLabel = if (isMirnahErr) altLabel else null,
+                onSecondary = if (isMirnahErr) { { state.setMirnahEngine(targetAltEngine) } } else null,
+            )
             return@Box
         }
 
+        val liveMirnah = state.isMirnah && state.current?.isLive == true
         val enabled = controlsVisible && interactive
 
         if (!scrubbing && !controlsVisible && (state.isBuffering || (state.loading && state.details == null))) {
@@ -590,7 +656,7 @@ fun VideoContent(
 
                     GlassButton(
                         if (state.zoomToFill) Icons.Rounded.AspectRatio else Icons.Rounded.CropFree,
-                        if (state.zoomToFill) "Fit to screen" else "Fill screen",
+                        if (state.zoomToFill) I18n.t("video_zoom_fit", "Fit to screen") else I18n.t("video_zoom_filled", "Fill screen"),
                         enabled,
                         size = 32.dp,
                         iconSize = 18.dp,
@@ -602,17 +668,34 @@ fun VideoContent(
                     }
                     Spacer(Modifier.width(6.dp))
 
+                    if (liveMirnah && state.mirnahLiveContext != null) {
+                        GlassButton(
+                            Icons.Rounded.LiveTv,
+                            I18n.t("mirnah_channels", "قائمة القنوات"),
+                            enabled,
+                            size = 32.dp,
+                            iconSize = 18.dp,
+                            tinted = state.mirnahChannelDrawerOpen,
+                            backdrop = videoBackdrop,
+                        ) {
+                            controlsVisible = false
+                            state.mirnahChannelDrawerOpen = !state.mirnahChannelDrawerOpen
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
 
                     if (pip?.supported == true) {
                         GlassButton(Icons.Rounded.PictureInPictureAlt, "Picture-in-picture", enabled, size = 32.dp, iconSize = 18.dp, backdrop = videoBackdrop) {
                             controlsVisible = false
-                            if (!pip.enter(state.videoAspect)) state.actionMessage = "Picture-in-picture is turned off for VIDORA in Settings."
+                            if (!pip.enter(state.videoAspect)) {
+                                state.actionMessage = I18n.t("pip_off", "Picture-in-picture is turned off for VIDORA in Settings.")
+                            }
                         }
                         Spacer(Modifier.width(6.dp))
                     }
 
 
-                    GlassButton(Icons.Rounded.Settings, "Playback settings", enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
+                    GlassButton(Icons.Rounded.Settings, I18n.t("playback_settings", "Playback settings"), enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
                         touched()
                         state.sheet = PlayerSheet.Settings
                     }
@@ -623,8 +706,24 @@ fun VideoContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val skip = if (fullscreen) 50.dp else 43.dp
-                    GlassButton(Icons.Rounded.Replay10, "Back 10 seconds", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
-                        touched(); state.seekBy(-10_000)
+                    if (liveMirnah) {
+                        if (state.mirnahLiveContext != null) {
+                            GlassButton(
+                                Icons.Rounded.SkipPrevious,
+                                I18n.t("mirnah_prev_channel", "القناة السابقة"),
+                                enabled,
+                                size = skip,
+                                iconSize = skip * 0.6f,
+                                backdrop = videoBackdrop,
+                            ) {
+                                touched()
+                                state.zapMirnah(-1)
+                            }
+                        }
+                    } else {
+                        GlassButton(Icons.Rounded.Replay10, "Back 10 seconds", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
+                            touched(); state.seekBy(-10_000)
+                        }
                     }
                     val playGlass = Modifier.liquidGlass(
                         videoBackdrop,
@@ -647,8 +746,24 @@ fun VideoContent(
                         backdrop = playGlass,
                         glass = true,
                     ) { touched(); state.togglePlay() }
-                    GlassButton(Icons.Rounded.Forward10, "Forward 10 seconds", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
-                        touched(); state.seekBy(10_000)
+                    if (liveMirnah) {
+                        if (state.mirnahLiveContext != null) {
+                            GlassButton(
+                                Icons.Rounded.SkipNext,
+                                I18n.t("mirnah_next_channel", "القناة التالية"),
+                                enabled,
+                                size = skip,
+                                iconSize = skip * 0.6f,
+                                backdrop = videoBackdrop,
+                            ) {
+                                touched()
+                                state.zapMirnah(1)
+                            }
+                        }
+                    } else {
+                        GlassButton(Icons.Rounded.Forward10, "Forward 10 seconds", enabled, size = skip, iconSize = skip * 0.6f, backdrop = videoBackdrop) {
+                            touched(); state.seekBy(10_000)
+                        }
                     }
                 }
                 Column(
@@ -666,37 +781,117 @@ fun VideoContent(
                         Modifier.height(EdgeScrubTimeRowHeight),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(formatDuration(state.scrubPreviewMs ?: state.positionMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            " / " + formatDuration(state.durationMs),
-                            color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        state.askSegment?.let { segment ->
-                            SkipSegmentPill(segment, enabled = true) { touched(); state.skipSegment(segment) }
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        if (PlayerControlSettings.showQuickControls) {
-                            GlassButton(
-                                Icons.Rounded.Speed,
-                                "Playback speed",
-                                enabled,
-                                size = 34.dp,
-                                iconSize = 20.dp,
-                                tinted = false,
-                                backdrop = videoBackdrop,
-                            ) { touched(); state.sheet = PlayerSheet.Speed }
-                            Spacer(Modifier.width(4.dp))
-                            GlassButton(
-                                Icons.Rounded.HighQuality,
-                                "Quality",
-                                enabled,
-                                size = 34.dp,
-                                iconSize = 20.dp,
-                                tinted = false,
-                                backdrop = videoBackdrop,
-                            ) { touched(); state.sheet = PlayerSheet.Quality }
-                            Spacer(Modifier.width(4.dp))
+                        if (liveMirnah) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFCC0000).copy(alpha = 0.88f))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    I18n.t("mirnah_live", "مباشر"),
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                            mirnahCompactBadge(state)?.let { badge ->
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    badge,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (PlayerControlSettings.showQuickControls) {
+                                GlassButton(
+                                    Icons.Rounded.Headphones,
+                                    I18n.t("audio_track", "Audio track"),
+                                    enabled,
+                                    size = 34.dp,
+                                    iconSize = 19.dp,
+                                    tinted = false,
+                                    backdrop = videoBackdrop,
+                                ) { touched(); state.sheet = PlayerSheet.Audio }
+                                Spacer(Modifier.width(4.dp))
+                                GlassButton(
+                                    Icons.Rounded.Refresh,
+                                    I18n.t("mirnah_reload", "إعادة تحميل البث"),
+                                    enabled,
+                                    size = 34.dp,
+                                    iconSize = 19.dp,
+                                    tinted = false,
+                                    backdrop = videoBackdrop,
+                                ) { touched(); state.mirnahSession?.retry() }
+                                Spacer(Modifier.width(4.dp))
+                            }
+                        } else {
+                            Text(formatDuration(state.scrubPreviewMs ?: state.positionMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                " / " + formatDuration(state.durationMs),
+                                color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            state.askSegment?.let { segment ->
+                                SkipSegmentPill(segment, enabled = true) { touched(); state.skipSegment(segment) }
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            if (PlayerControlSettings.showQuickControls) {
+                                if (!state.isMirnah) {
+                                    GlassButton(
+                                        Icons.Rounded.Speed,
+                                        I18n.t("playback_speed", "Playback speed"),
+                                        enabled,
+                                        size = 34.dp,
+                                        iconSize = 20.dp,
+                                        tinted = false,
+                                        backdrop = videoBackdrop,
+                                    ) { touched(); state.sheet = PlayerSheet.Speed }
+                                    Spacer(Modifier.width(4.dp))
+                                    GlassButton(
+                                        Icons.Rounded.HighQuality,
+                                        I18n.t("quality", "Quality"),
+                                        enabled,
+                                        size = 34.dp,
+                                        iconSize = 20.dp,
+                                        tinted = false,
+                                        backdrop = videoBackdrop,
+                                    ) { touched(); state.sheet = PlayerSheet.Quality }
+                                } else {
+                                    GlassButton(
+                                        Icons.Rounded.Speed,
+                                        I18n.t("playback_speed", "Playback speed"),
+                                        enabled,
+                                        size = 34.dp,
+                                        iconSize = 20.dp,
+                                        tinted = false,
+                                        backdrop = videoBackdrop,
+                                    ) { touched(); state.sheet = PlayerSheet.Speed }
+                                    Spacer(Modifier.width(4.dp))
+                                    GlassButton(
+                                        Icons.Rounded.Subtitles,
+                                        I18n.t("captions", "Captions"),
+                                        enabled,
+                                        size = 34.dp,
+                                        iconSize = 19.dp,
+                                        tinted = false,
+                                        backdrop = videoBackdrop,
+                                    ) { touched(); state.sheet = PlayerSheet.Subtitles }
+                                }
+                                Spacer(Modifier.width(4.dp))
+                            }
                         }
                         GlassButton(
                             if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
@@ -713,7 +908,7 @@ fun VideoContent(
         }
 
         val captionText = state.captionText
-        if (!scrubbing && captionText != null) {
+        if (!scrubbing && captionText != null && !state.isMirnah) {
             val captionLift by animateDpAsState(
                 targetValue = if (controlsVisible) EdgeScrubTimeRowBottomPad + EdgeScrubTimeRowHeight + 10.dp else 20.dp,
                 animationSpec = if (reduced) tween(0) else tween(200, easing = Motion.Emphasized),
@@ -728,7 +923,7 @@ fun VideoContent(
             )
         }
 
-        if (state.error == null && (!fullscreenControlsScrub || controlsVisible || scrubbing)) {
+        if (state.error == null && !liveMirnah && (!fullscreenControlsScrub || controlsVisible || scrubbing)) {
             val scrubActive = controlsVisible && interactive
             val morphFade = controlsAlpha()
             val scrubFade = if (scrubbing) 1f else morphFade
@@ -808,6 +1003,14 @@ fun VideoContent(
                     fontWeight = FontWeight.Bold,
                 )
             }
+        }
+        if (fullscreen && state.isMirnah && state.mirnahChannelDrawerOpen) {
+            MirnahChannelDrawer(
+                state = state,
+                fullscreen = true,
+                backdrop = videoBackdrop,
+                onDismiss = { state.mirnahChannelDrawerOpen = false },
+            )
         }
     }
 }
@@ -1001,6 +1204,55 @@ private fun SkippedNote(state: PlayerState, modifier: Modifier) {
 @Composable
 fun QualitySheet(state: PlayerState, onDismiss: () -> Unit) {
     val c = MaterialTheme.colorScheme
+    if (state.isMirnah) {
+        val maxQ = MirnahPlayerPrefs.maxQuality
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = c.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        I18n.t("quality", "Quality"),
+                        fontFamily = RoundedHeavy,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    state.mirnahStats?.resolution?.let {
+                        Text(it, color = c.onSurfaceVariant, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                QualityRow(
+                    I18n.t("quality_auto", "Auto"),
+                    I18n.t("mirnah_buffer_auto", "تكيّف تلقائي مع سرعة الإنترنت"),
+                    !maxQ,
+                ) {
+                    state.setMirnahMaxQuality(false)
+                    onDismiss()
+                }
+                QualityRow(
+                    I18n.t("mirnah_max_quality", "أقصى جودة للبث"),
+                    "4K / Full HD",
+                    maxQ,
+                ) {
+                    state.setMirnahMaxQuality(true)
+                    onDismiss()
+                }
+            }
+        }
+        return
+    }
     val details = state.details ?: return
     val chosen = QualityPreference.height
     val chosenHdr = QualityPreference.hdr
@@ -1162,13 +1414,13 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "Playback Settings",
+                    I18n.t("playback_settings", "Playback Settings"),
                     fontFamily = RoundedHeavy,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     modifier = Modifier.weight(1f),
                 )
-                CircleAction(Icons.Rounded.Close, "Close", onDismiss)
+                CircleAction(Icons.Rounded.Close, I18n.t("close", "Close"), onDismiss)
             }
 
             Column(
@@ -1176,98 +1428,354 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
-
-                val qualityText = (state.decodedHeight?.let { "${it}p" } ?: state.details?.quality) ?: "Auto"
-                PlayerSettingItem(
-                    icon = Icons.Rounded.HighQuality,
-                    title = "Quality",
-                    value = if (QualityPreference.height == null) "Auto ($qualityText)" else qualityText,
-                    onClick = {
-                        onDismiss()
-                        state.sheet = PlayerSheet.Quality
-                    }
-                )
-
-
-                PlayerSettingItem(
-                    icon = Icons.Rounded.Speed,
-                    title = "Playback speed",
-                    value = if (state.speed == 1f) "Normal (1.0×)" else "${state.speed}×",
-                    onClick = {
-                        onDismiss()
-                        state.sheet = PlayerSheet.Speed
-                    }
-                )
-
-                PlayerSettingItem(
-                    icon = Icons.Rounded.Headphones,
-                    title = "Audio track",
-                    value = AudioTrackPreference.label.ifBlank { "Original" },
-                    onClick = {
-                        onDismiss()
-                        state.sheet = PlayerSheet.Audio
-                    }
-                )
-
-                val captionsText = if (state.selectedSubtitleLanguage != null) "On" else "Off"
-                PlayerSettingItem(
-                    icon = Icons.Rounded.Subtitles,
-                    title = "Captions",
-                    value = captionsText,
-                    onClick = {
-                        onDismiss()
-                        state.sheet = PlayerSheet.Subtitles
-                    }
-                )
-
-
-                PlayerSettingItem(
-                    icon = Icons.Rounded.Repeat,
-                    title = "Loop video",
-                    value = if (state.loopEnabled) "On" else "Off",
-                    onClick = { state.toggleLoop() }
-                )
-
-
-                PlayerSettingItem(
-                    icon = Icons.Rounded.PlayCircle,
-                    title = "Autoplay",
-                    value = if (state.autoPlayEnabled) "On" else "Off",
-                    onClick = { state.toggleAutoPlay() }
-                )
-
-
-                PlayerSettingItem(
-                    icon = if (state.zoomToFill) Icons.Rounded.AspectRatio else Icons.Rounded.CropFree,
-                    title = "Video aspect",
-                    value = if (state.zoomToFill) "Zoom to fill" else "Fit to screen",
-                    onClick = { state.toggleZoomToFill() }
-                )
-
-
-                val zoomText = if (state.videoZoom > 1.05f) "${(state.videoZoom * 10).toInt() / 10f}× (Reset)" else "1.0×"
-                PlayerSettingItem(
-                    icon = Icons.Rounded.ZoomIn,
-                    title = "Video zoom",
-                    value = zoomText,
-                    onClick = { state.resetZoom() }
-                )
-
-                
-
-
-                state.playingFormat?.let { format ->
+                if (state.isMirnah) {
+                    MirnahPlayerSettingsContent(state, onDismiss)
+                } else {
+                    val qualityText = (state.decodedHeight?.let { "${it}p" } ?: state.details?.quality) ?: I18n.t("quality_auto", "Auto")
                     PlayerSettingItem(
-                        icon = Icons.Rounded.Info,
-                        title = "Video format",
-                        value = format,
-                        onClick = null
+                        icon = Icons.Rounded.HighQuality,
+                        title = I18n.t("quality", "Quality"),
+                        value = if (QualityPreference.height == null) "${I18n.t("quality_auto", "Auto")} ($qualityText)" else qualityText,
+                        onClick = {
+                            onDismiss()
+                            state.sheet = PlayerSheet.Quality
+                        }
                     )
+
+
+                    PlayerSettingItem(
+                        icon = Icons.Rounded.Speed,
+                        title = I18n.t("playback_speed", "Playback speed"),
+                        value = if (state.speed == 1f) "${I18n.t("normal", "Normal")} (1.0×)" else "${state.speed}×",
+                        onClick = {
+                            onDismiss()
+                            state.sheet = PlayerSheet.Speed
+                        }
+                    )
+
+                    PlayerSettingItem(
+                        icon = Icons.Rounded.Headphones,
+                        title = I18n.t("audio_track", "Audio track"),
+                        value = AudioTrackPreference.label.ifBlank { I18n.t("original", "Original") },
+                        onClick = {
+                            onDismiss()
+                            state.sheet = PlayerSheet.Audio
+                        }
+                    )
+
+                    val captionsText = if (state.selectedSubtitleLanguage != null) I18n.t("on", "On") else I18n.t("off", "Off")
+                    PlayerSettingItem(
+                        icon = Icons.Rounded.Subtitles,
+                        title = I18n.t("captions", "Captions"),
+                        value = captionsText,
+                        onClick = {
+                            onDismiss()
+                            state.sheet = PlayerSheet.Subtitles
+                        }
+                    )
+
+
+                    PlayerSettingItem(
+                        icon = Icons.Rounded.Repeat,
+                        title = I18n.t("loop_video", "Loop video"),
+                        value = if (state.loopEnabled) I18n.t("on", "On") else I18n.t("off", "Off"),
+                        onClick = { state.toggleLoop() }
+                    )
+
+
+                    PlayerSettingItem(
+                        icon = Icons.Rounded.PlayCircle,
+                        title = I18n.t("autoplay", "Autoplay"),
+                        value = if (state.autoPlayEnabled) I18n.t("on", "On") else I18n.t("off", "Off"),
+                        onClick = { state.toggleAutoPlay() }
+                    )
+
+
+                    PlayerSettingItem(
+                        icon = if (state.zoomToFill) Icons.Rounded.AspectRatio else Icons.Rounded.CropFree,
+                        title = I18n.t("video_aspect", "Video aspect"),
+                        value = if (state.zoomToFill) I18n.t("video_zoom_filled", "Zoom to fill") else I18n.t("video_zoom_fit", "Fit to screen"),
+                        onClick = { state.toggleZoomToFill() }
+                    )
+
+
+                    val zoomText = if (state.videoZoom > 1.05f) "${(state.videoZoom * 10).toInt() / 10f}×" else "1.0×"
+                    PlayerSettingItem(
+                        icon = Icons.Rounded.ZoomIn,
+                        title = I18n.t("video_zoom", "Video zoom"),
+                        value = zoomText,
+                        onClick = { state.resetZoom() }
+                    )
+
+
+                    state.playingFormat?.let { format ->
+                        PlayerSettingItem(
+                            icon = Icons.Rounded.Info,
+                            title = I18n.t("video_format", "Video format"),
+                            value = format,
+                            onClick = null
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(6.dp))
             }
         }
+    }
+}
+
+private fun mirnahCompactBadge(state: PlayerState): String? {
+    val st = state.mirnahSessionState
+    val stats = state.mirnahStats
+    val eng = when (st.combo.engine) {
+        EngineKind.EXO -> "EXO"
+        EngineKind.VLC -> "VLC"
+    }
+    val dec = when {
+        stats?.hardwareDecoding == false || st.combo.decoder == DecoderMode.SOFTWARE -> "SW"
+        stats?.hardwareDecoding == true -> "HW"
+        else -> null
+    }
+    val parts = listOfNotNull(
+        if (dec != null) "$eng·$dec" else eng,
+        stats?.resolution,
+        st.hdr,
+    )
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+private fun mirnahFormatSummary(state: PlayerState): String? {
+    val st = state.mirnahSessionState
+    val stats = state.mirnahStats
+    val codecs = listOfNotNull(stats?.videoCodec, stats?.audioCodec).takeIf { it.isNotEmpty() }?.joinToString("/")
+    val fps = stats?.frameRate?.takeIf { it > 1f }?.let { "${it.roundToInt()}fps" }
+    val dec = when (stats?.hardwareDecoding) {
+        true -> "HW"
+        false -> "SW"
+        null -> st.combo.decoder.name
+    }
+    val items = listOfNotNull(
+        "${st.combo.engine.name} ($dec)",
+        stats?.resolution,
+        fps,
+        codecs,
+        st.hdr,
+    )
+    return items.joinToString(" · ")
+}
+
+@Composable
+private fun MirnahPlayerSettingsContent(state: PlayerState, onDismiss: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val isLive = state.current?.isLive == true
+    val engineChoice = MirnahPlayerPrefs.engineChoice
+    val decoderMode = MirnahPlayerPrefs.decoderMode
+    val bufferPreset = MirnahPlayerPrefs.bufferPreset
+    val maxQuality = MirnahPlayerPrefs.maxQuality
+    val st = state.mirnahSessionState
+
+    MirnahSettingChipSection(
+        icon = Icons.Rounded.Tune,
+        title = I18n.t("mirnah_engine", "محرك التشغيل"),
+        subtitle = "${st.combo.engine.name} · ${if (st.combo.decoder == DecoderMode.SOFTWARE || state.mirnahStats?.hardwareDecoding == false) "SW" else "HW"}",
+    ) {
+        listOf(
+            EngineChoice.AUTO to I18n.t("mirnah_engine_auto", "تلقائي"),
+            EngineChoice.EXO to "Exo + FFmpeg",
+            EngineChoice.VLC to "LibVLC",
+        ).forEach { (choice, label) ->
+            MirnahOptionChip(
+                label = label,
+                selected = engineChoice == choice,
+                modifier = Modifier.weight(1f),
+            ) { state.setMirnahEngine(choice) }
+        }
+    }
+
+    MirnahSettingChipSection(
+        icon = Icons.Rounded.Memory,
+        title = I18n.t("mirnah_decoder", "مفكك التشفير"),
+    ) {
+        listOf(
+            DecoderMode.AUTO to I18n.t("mirnah_decoder_auto", "تلقائي"),
+            DecoderMode.HARDWARE to I18n.t("mirnah_decoder_hw", "عتادي"),
+            DecoderMode.SOFTWARE to I18n.t("mirnah_decoder_sw", "برمجي"),
+        ).forEach { (mode, label) ->
+            MirnahOptionChip(
+                label = label,
+                selected = decoderMode == mode,
+                modifier = Modifier.weight(1f),
+            ) { state.setMirnahDecoder(mode) }
+        }
+    }
+
+    MirnahSettingChipSection(
+        icon = Icons.Rounded.Storage,
+        title = I18n.t("mirnah_buffer", "التخزين المؤقت"),
+    ) {
+        listOf(
+            BufferPreset.AUTO to I18n.t("mirnah_buffer_auto", "تلقائي"),
+            BufferPreset.LOW_LATENCY to I18n.t("mirnah_buffer_low", "سريع"),
+            BufferPreset.BALANCED to I18n.t("mirnah_buffer_balanced", "متوازن"),
+            BufferPreset.STABLE to I18n.t("mirnah_buffer_stable", "ثابت"),
+        ).forEach { (preset, label) ->
+            MirnahOptionChip(
+                label = label,
+                selected = bufferPreset == preset,
+                modifier = Modifier.weight(1f),
+            ) { state.setMirnahBuffer(preset) }
+        }
+    }
+
+    val selectedAudio = state.mirnahAudioTracks.firstOrNull { it.selected }?.label
+        ?: I18n.t("original", "الأصلي")
+    PlayerSettingItem(
+        icon = Icons.Rounded.Headphones,
+        title = I18n.t("audio_track", "المسار الصوتي"),
+        value = selectedAudio,
+        onClick = {
+            onDismiss()
+            state.sheet = PlayerSheet.Audio
+        },
+    )
+
+    val selectedSub = state.mirnahSubtitleTracks.firstOrNull { it.selected }?.label
+        ?: I18n.t("off", "إيقاف")
+    PlayerSettingItem(
+        icon = Icons.Rounded.Subtitles,
+        title = I18n.t("captions", "الترجمة"),
+        value = selectedSub,
+        onClick = {
+            onDismiss()
+            state.sheet = PlayerSheet.Subtitles
+        },
+    )
+
+    PlayerSettingItem(
+        icon = Icons.Rounded.HighQuality,
+        title = I18n.t("mirnah_max_quality", "أقصى جودة للبث"),
+        value = if (maxQuality) I18n.t("on", "تشغيل") else I18n.t("off", "إيقاف"),
+        onClick = { state.setMirnahMaxQuality(!maxQuality) },
+    )
+
+    if (!isLive) {
+        PlayerSettingItem(
+            icon = Icons.Rounded.Speed,
+            title = I18n.t("playback_speed", "سرعة التشغيل"),
+            value = if (state.speed == 1f) "${I18n.t("normal", "عادي")} (1.0×)" else "${state.speed}×",
+            onClick = {
+                onDismiss()
+                state.sheet = PlayerSheet.Speed
+            },
+        )
+        PlayerSettingItem(
+            icon = Icons.Rounded.Repeat,
+            title = I18n.t("loop_video", "تكرار الفيديو"),
+            value = if (state.loopEnabled) I18n.t("on", "تشغيل") else I18n.t("off", "إيقاف"),
+            onClick = { state.toggleLoop() },
+        )
+        if (state.current?.id?.startsWith("mirnah_ep_") == true) {
+            PlayerSettingItem(
+                icon = Icons.Rounded.PlayCircle,
+                title = I18n.t("autoplay", "التشغيل التلقائي"),
+                value = if (state.autoPlayEnabled) I18n.t("on", "تشغيل") else I18n.t("off", "إيقاف"),
+                onClick = { state.toggleAutoPlay() },
+            )
+        }
+    }
+
+    PlayerSettingItem(
+        icon = if (state.zoomToFill) Icons.Rounded.AspectRatio else Icons.Rounded.CropFree,
+        title = I18n.t("video_aspect", "نسبة العرض"),
+        value = if (state.zoomToFill) I18n.t("video_zoom_filled", "ملء الشاشة") else I18n.t("video_zoom_fit", "مناسب للشاشة"),
+        onClick = { state.toggleZoomToFill() },
+    )
+
+    val zoomText = if (state.videoZoom > 1.05f) "${(state.videoZoom * 10).toInt() / 10f}×" else "1.0×"
+    PlayerSettingItem(
+        icon = Icons.Rounded.ZoomIn,
+        title = I18n.t("video_zoom", "التكبير والملء"),
+        value = zoomText,
+        onClick = { state.resetZoom() },
+    )
+
+    PlayerSettingItem(
+        icon = Icons.Rounded.Refresh,
+        title = I18n.t("mirnah_reload", "إعادة تحميل البث"),
+        value = st.combo.engine.name,
+        onClick = {
+            if (isLive) state.mirnahSession?.retry() else state.mirnahSession?.reload()
+            onDismiss()
+        },
+    )
+
+    mirnahFormatSummary(state)?.let { format ->
+        PlayerSettingItem(
+            icon = Icons.Rounded.Info,
+            title = I18n.t("video_format", "معلومات البث والفيديو"),
+            value = format,
+            onClick = null,
+        )
+    }
+}
+
+@Composable
+private fun MirnahSettingChipSection(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.surfaceContainerHigh.copy(alpha = 0.5f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = c.primary, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = c.onSurface, modifier = Modifier.weight(1f))
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, color = c.primary)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun MirnahOptionChip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) c.primary else c.surfaceContainerHighest.copy(alpha = 0.7f))
+            .pressable(pressedScale = 0.96f, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) c.onPrimary else c.onSurface,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1297,7 +1805,13 @@ private fun PlayerSettingItem(
 }
 
 @Composable
-private fun BoxScope.ErrorPanel(message: String, onRetry: () -> Unit, onCollapse: () -> Unit) {
+private fun BoxScope.ErrorPanel(
+    message: String,
+    onRetry: () -> Unit,
+    onCollapse: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+) {
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)))
     Column(
         Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
@@ -1305,11 +1819,43 @@ private fun BoxScope.ErrorPanel(message: String, onRetry: () -> Unit, onCollapse
     ) {
         Icon(Icons.Rounded.ErrorOutline, null, tint = Color.White, modifier = Modifier.size(28.dp))
         Spacer(Modifier.height(8.dp))
-        Text(message, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
+        Text(
+            message,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            lineHeight = 19.sp,
+            textAlign = TextAlign.Center,
+        )
         Spacer(Modifier.height(12.dp))
-        Box(
-            Modifier.pressable(onClick = onRetry).clip(CircleShape).background(Color.White).padding(horizontal = 18.dp, vertical = 9.dp),
-        ) { Text("Try again", color = Color(0xFF141414), fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.pressable(onClick = onRetry).clip(CircleShape).background(Color.White).padding(horizontal = 18.dp, vertical = 9.dp),
+            ) {
+                Text(
+                    I18n.t("try_again", "Try again"),
+                    color = Color(0xFF141414),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                )
+            }
+            if (secondaryLabel != null && onSecondary != null) {
+                Box(
+                    Modifier
+                        .pressable(onClick = onSecondary)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.22f))
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        secondaryLabel,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
     }
 }
 

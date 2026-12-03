@@ -176,7 +176,7 @@ class PlaybackService : MediaSessionService() {
         val recoverer = StreamRecoverer(player, sources, resolver)
         recovererRef = recoverer
         player.addListener(recoverer)
-        StreamWatchdog(player, recoverer).apply {
+        watchdog = StreamWatchdog(player, recoverer).apply {
             player.addListener(this)
             start()
         }
@@ -616,6 +616,7 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
 
         if (id == videoId) return
         finish()
+        if (id != null && id.startsWith("mirnah_")) return
         videoId = id
         if (id == null || !Account.signedIn) return
         startedAt = android.os.SystemClock.elapsedRealtime()
@@ -734,6 +735,7 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         val id = mediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
+        if (id.startsWith("mirnah_")) return
         io.execute {
             val segments = SponsorBlock.fetch(id)
             main.post {

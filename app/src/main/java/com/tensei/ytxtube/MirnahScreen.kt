@@ -120,6 +120,8 @@ fun MirnahScreen(
     onAccount: () -> Unit,
     scrollToTop: Int = 0,
     onPlay: (VideoItem) -> Unit = {},
+    onPlayLive: (XtLive, MirnahLiveContext) -> Unit = { ch, ctx -> onPlay(ch.videoItem(ctx.xt)) },
+    onPlayEpisode: (XtEpisode, MirnahSeriesContext) -> Unit = { ep, ctx -> onPlay(ep.videoItem(ctx.xt, ctx.series)) },
 ) {
     val context = LocalContext.current
     var session by remember { mutableStateOf<MirnahSession?>(null) }
@@ -149,6 +151,8 @@ fun MirnahScreen(
                     onAccount = onAccount,
                     scrollToTop = scrollToTop,
                     onPlay = onPlay,
+                    onPlayLive = onPlayLive,
+                    onPlayEpisode = onPlayEpisode,
                     onLogout = { session = null },
                 )
             }
@@ -475,9 +479,14 @@ private fun MirnahContent(
     onAccount: () -> Unit,
     scrollToTop: Int,
     onPlay: (VideoItem) -> Unit,
+    onPlayLive: (XtLive, MirnahLiveContext) -> Unit,
+    onPlayEpisode: (XtEpisode, MirnahSeriesContext) -> Unit,
     onLogout: () -> Unit,
 ) {
     val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        com.tensei.ytxtube.mirnahplayer.VlcNatives.preload()
+    }
     val cacheDir = remember { MirnahCache.dir(context) }
     val xt = remember(session.dns to session.username, cacheDir) {
         XtreamClient(session.dns, session.username, session.password, cacheDir)
@@ -569,6 +578,12 @@ private fun MirnahContent(
     val vodCatNames = remember(state) { ready?.vodCats?.associate { it.id to it.name } ?: emptyMap() }
     val serCatNames = remember(state) { ready?.serCats?.associate { it.id to it.name } ?: emptyMap() }
     val liveCatNames = remember(state) { ready?.liveCats?.associate { it.id to it.name } ?: emptyMap() }
+    val allLiveChannels = remember(state) {
+        val r = ready ?: return@remember emptyList<XtLive>()
+        val ordered = r.liveCats.flatMap { r.live[it.id].orEmpty() }
+        val seen = ordered.map { it.id }.toHashSet()
+        ordered + r.live.values.flatten().filter { seen.add(it.id) }
+    }
 
     val filteredMovies = remember(state, vodCat) {
         val r = state as? MirnahContentState.Ready ?: return@remember emptyList<XtMovie>()
@@ -617,6 +632,7 @@ private fun MirnahContent(
         ) {
             item(key = "account") {
                 MirnahAccountStrip(session = session, onLogout = {
+                    MirnahBulk.invalidate()
                     MirnahCache.clear(context)
                     MirnahAuth.logout(context)
                     onLogout()
@@ -681,13 +697,19 @@ private fun MirnahContent(
                                 if (eps.info.seasons.isEmpty()) {
                                     item(key = "eps_empty") { MirnahEmptyRow("لا توجد حلقات متاحة لهذا المسلسل") }
                                 } else {
+                                    val allSeriesEps = remember(eps.info) {
+                                        eps.info.seasons.flatMap { eps.info.episodes[it].orEmpty() }
+                                    }
                                     eps.info.seasons.forEach { season ->
                                         item(key = "season_$season") { MirnahSeasonHeader(season) }
                                         items(eps.info.episodes[season].orEmpty(), key = { "e${it.id}" }) { ep ->
                                             MirnahEpisodeRow(
                                                 episode = ep,
                                                 modifier = Modifier.animateItem(),
-                                                onClick = { playXt(ep.videoItem(xt, series)) },
+                                                onClick = {
+                                                    Net.prewarm(xt.prewarmUrl())
+                                                    onPlayEpisode(ep, MirnahSeriesContext(xt, series, allSeriesEps))
+                                                },
                                             )
                                         }
                                     }
@@ -738,7 +760,17 @@ private fun MirnahContent(
                             channel = channel,
                             catName = liveCatNames[channel.categoryId],
                             modifier = Modifier.animateItem(),
-                            onClick = { playXt(channel.videoItem(xt)) },
+                            onClick = {
+                                Net.prewarm(xt.prewarmUrl())
+                                val liveCtx = MirnahLiveContext(
+                                    xt = xt,
+                                    categories = ready?.liveCats.orEmpty(),
+                                    channelsByCategory = ready?.live.orEmpty(),
+                                    allChannels = allLiveChannels,
+                                    currentCategoryId = liveCat,
+                                )
+                                onPlayLive(channel, liveCtx)
+                            },
                         )
                     }
                 }
@@ -1622,7 +1654,7 @@ private fun friendlyXtreamError(t: Throwable): String {
     }
 }
 
-private fun XtMovie.videoItem(xt: XtreamClient): VideoItem = VideoItem(
+internal fun XtMovie.videoItem(xt: XtreamClient): VideoItem = VideoItem(
     id = "mirnah_vod_$id",
     title = name,
     channel = "مرناة IPTV",
@@ -1636,7 +1668,7 @@ private fun XtMovie.videoItem(xt: XtreamClient): VideoItem = VideoItem(
     isLive = false,
 )
 
-private fun XtLive.videoItem(xt: XtreamClient): VideoItem = VideoItem(
+internal fun XtLive.videoItem(xt: XtreamClient): VideoItem = VideoItem(
     id = "mirnah_live_$id",
     title = name,
     channel = "مرناة IPTV",
@@ -1650,7 +1682,7 @@ private fun XtLive.videoItem(xt: XtreamClient): VideoItem = VideoItem(
     isLive = true,
 )
 
-private fun XtEpisode.videoItem(xt: XtreamClient, series: XtSeries): VideoItem = VideoItem(
+internal fun XtEpisode.videoItem(xt: XtreamClient, series: XtSeries): VideoItem = VideoItem(
     id = "mirnah_ep_$id",
     title = if (number > 0) "${series.name} — الحلقة $number" else series.name,
     channel = series.name,

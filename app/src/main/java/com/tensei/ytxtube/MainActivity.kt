@@ -338,8 +338,8 @@ fun YtxTubeApp() {
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> player.setBackground(true)
-                androidx.lifecycle.Lifecycle.Event.ON_START -> player.setBackground(false)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> player.setBackground(true, pip.active)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> player.setBackground(false, pip.active)
                 else -> Unit
             }
         }
@@ -432,7 +432,7 @@ fun YtxTubeApp() {
         onDispose { mainActivity?.intentHandler = null }
     }
 
-    pip.Bind(onClosed = { player.controller?.pause() })
+    pip.Bind(onClosed = { player.pausePlayback() })
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isTabletOrTv = TvMode.isTv || LocalConfiguration.current.smallestScreenWidthDp >= 600
 
@@ -441,7 +441,15 @@ fun YtxTubeApp() {
         else if (isTabletOrTv) (playerOpen && (player.fullscreen || player.portraitFullscreen) && !player.isMusicMode)
         else (playerOpen && (landscape || player.fullscreen || player.portraitFullscreen) && !player.isMusicMode)
     SideEffect { if (!pip.active) fullscreenBeforePip.value = showFullscreen }
-    LaunchedEffect(showFullscreen) { player.fullscreen = showFullscreen }
+    LaunchedEffect(showFullscreen, player.isMirnah) {
+        player.fullscreen = showFullscreen
+        if (player.isMirnah) {
+            if (showFullscreen) com.tensei.ytxtube.mirnahplayer.DisplayModeGate.enter()
+            else com.tensei.ytxtube.mirnahplayer.DisplayModeGate.exit(activity)
+        } else if (!showFullscreen) {
+            com.tensei.ytxtube.mirnahplayer.DisplayModeGate.exit(activity)
+        }
+    }
     SystemBarsHidden(showFullscreen)
 
     fun exitFullscreen() {
@@ -461,8 +469,8 @@ fun YtxTubeApp() {
         }
     }
 
-    BackHandler(enabled = showFullscreen) { exitFullscreen() }
-    BackHandler(enabled = !showFullscreen && player.expanded) { player.expanded = false }
+    BackHandler(enabled = showFullscreen && !player.mirnahChannelDrawerOpen) { exitFullscreen() }
+    BackHandler(enabled = !showFullscreen && player.expanded && !player.mirnahChannelDrawerOpen) { player.expanded = false }
     BackHandler(enabled = !player.expanded && openSettings) { openSettings = false }
     BackHandler(enabled = !player.expanded && openAllSubscriptions && openChannel == null) { openAllSubscriptions = false }
     BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions && !openDownloads) {
@@ -479,16 +487,18 @@ fun YtxTubeApp() {
     BackHandler(enabled = signingIn) { signingIn = false }
     BackHandler(enabled = !player.expanded && openChannel != null) { openChannel = null }
 
-    BackHandler(enabled = showFullscreen) { exitFullscreen() }
+    BackHandler(enabled = showFullscreen && !player.mirnahChannelDrawerOpen) { exitFullscreen() }
     BackHandler(enabled = shortsEntry != null) {
         mainActivity?.shortsPlayerHolder?.pause()
         shortsEntry = null
     }
     BackHandler(enabled = updateState.visible) { updateState.dismiss() }
+    BackHandler(enabled = player.mirnahChannelDrawerOpen) { player.mirnahChannelDrawerOpen = false }
 
     val canHandleRootBack = !player.expanded && !openSettings && !openAllSubscriptions && !openDownloads &&
         tab == Tab.Home && openPlaylist == null && openChannel == null &&
-        !openSearch && !signingIn && !showFullscreen && shortsEntry == null && !updateState.visible
+        !openSearch && !signingIn && !showFullscreen && shortsEntry == null && !updateState.visible &&
+        !player.mirnahChannelDrawerOpen
     BackHandler(enabled = canHandleRootBack) {
         if (isVideoPlaying && pip.supported) {
             val entered = pip.enter(player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
@@ -571,7 +581,10 @@ fun YtxTubeApp() {
 
 
         val sharedSurface = remember(player) {
-            androidx.compose.runtime.movableContentOf { m: Modifier -> VideoSurface(player.controller, m) }
+            androidx.compose.runtime.movableContentOf { m: Modifier ->
+                if (player.isMirnah) MirnahVideoSurface(player.mirnahSession, m)
+                else VideoSurface(player.controller, m)
+            }
         }
         CompositionLocalProvider(
             LocalVideoSurface provides if (pip.active) NoVideoSurface else sharedSurface,
@@ -652,6 +665,8 @@ fun YtxTubeApp() {
                     onAccount = { openSettings = true },
                     scrollToTop = scrollToTop[Tab.Mirnah] ?: 0,
                     onPlay = { player.open(it) },
+                    onPlayLive = { ch, ctx -> player.openMirnahLive(ch, ctx) },
+                    onPlayEpisode = { ep, ctx -> player.openMirnahEpisode(ep, ctx) },
                 )
             }
         }

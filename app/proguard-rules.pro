@@ -26,7 +26,13 @@
 -keep class org.jsoup.** { *; }
 -dontwarn org.jsoup.**
 
+-keepnames class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
+
+# LibVLC JNI binds Java classes, fields (mInstance), and callbacks by name.
+-keep class org.videolan.libvlc.** { *; }
+-keep interface org.videolan.libvlc.** { *; }
+-dontwarn org.videolan.libvlc.**
 
 # Release logs are not user-visible; dropping the calls also drops every format string.
 -assumenosideeffects class android.util.Log {

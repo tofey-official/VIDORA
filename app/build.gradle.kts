@@ -107,7 +107,7 @@ kotlin {
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
-    val media3 = "1.10.1"
+    val media3 = "1.11.1"
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 
@@ -132,7 +132,13 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-database:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-ui-compose:$media3")
+
+    // Dual-engine IPTV playback for Mirnah (LibVLC fallback + FFmpeg LGPL audio codecs)
+    implementation("org.videolan.android:libvlc-all:3.7.8")
+    val ffmpegLgpl = file("libs/media3-decoder-ffmpeg-lgpl.aar")
+    if (ffmpegLgpl.exists()) implementation(files(ffmpegLgpl))
 
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
@@ -142,4 +148,11 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+}
+
+// Keep release APK lightweight for real ARM devices (exclude emulator x86/x86_64 native libs).
+androidComponents {
+    onVariants(selector().withBuildType("release")) { v ->
+        v.packaging.jniLibs.excludes.addAll(listOf("lib/x86/**", "lib/x86_64/**"))
+    }
 }
