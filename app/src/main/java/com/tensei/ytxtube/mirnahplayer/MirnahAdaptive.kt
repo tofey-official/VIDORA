@@ -239,14 +239,15 @@ object MirnahPlayerPrefs {
 
     private var prefs: SharedPreferences? = null
 
-    var engineChoice by mutableStateOf(EngineChoice.AUTO)
-        private set
-    var decoderMode by mutableStateOf(DecoderMode.AUTO)
-        private set
-    var bufferPreset by mutableStateOf(BufferPreset.AUTO)
-        private set
-    var maxQuality by mutableStateOf(false)
-        private set
+    private var _engineChoice by mutableStateOf(EngineChoice.AUTO)
+    private var _decoderMode by mutableStateOf(DecoderMode.AUTO)
+    private var _bufferPreset by mutableStateOf(BufferPreset.AUTO)
+    private var _maxQuality by mutableStateOf(false)
+
+    val engineChoice: EngineChoice get() = _engineChoice
+    val decoderMode: DecoderMode get() = _decoderMode
+    val bufferPreset: BufferPreset get() = _bufferPreset
+    val maxQuality: Boolean get() = _maxQuality
     var tunneling by mutableStateOf(false)
         private set
     var autoFrameRate by mutableStateOf(false)
@@ -255,31 +256,31 @@ object MirnahPlayerPrefs {
     fun init(context: Context) {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).also { prefs = it }
-        engineChoice = p.getString(KEY_ENGINE, null)?.let { runCatching { EngineChoice.valueOf(it) }.getOrNull() } ?: EngineChoice.AUTO
-        decoderMode = p.getString(KEY_DECODER, null)?.let { runCatching { DecoderMode.valueOf(it) }.getOrNull() } ?: DecoderMode.AUTO
-        bufferPreset = p.getString(KEY_BUFFER, null)?.let { runCatching { BufferPreset.valueOf(it) }.getOrNull() } ?: BufferPreset.AUTO
-        maxQuality = p.getBoolean(KEY_MAX_QUALITY, false)
+        _engineChoice = p.getString(KEY_ENGINE, null)?.let { runCatching { EngineChoice.valueOf(it) }.getOrNull() } ?: EngineChoice.AUTO
+        _decoderMode = p.getString(KEY_DECODER, null)?.let { runCatching { DecoderMode.valueOf(it) }.getOrNull() } ?: DecoderMode.AUTO
+        _bufferPreset = p.getString(KEY_BUFFER, null)?.let { runCatching { BufferPreset.valueOf(it) }.getOrNull() } ?: BufferPreset.AUTO
+        _maxQuality = p.getBoolean(KEY_MAX_QUALITY, false)
         tunneling = p.getBoolean(KEY_TUNNELING, false)
         autoFrameRate = p.getBoolean(KEY_AFR, false)
     }
 
     fun setEngineChoice(choice: EngineChoice) {
-        engineChoice = choice
+        _engineChoice = choice
         prefs?.edit()?.putString(KEY_ENGINE, choice.name)?.apply()
     }
 
     fun setDecoderMode(mode: DecoderMode) {
-        decoderMode = mode
+        _decoderMode = mode
         prefs?.edit()?.putString(KEY_DECODER, mode.name)?.apply()
     }
 
     fun setBufferPreset(preset: BufferPreset) {
-        bufferPreset = preset
+        _bufferPreset = preset
         prefs?.edit()?.putString(KEY_BUFFER, preset.name)?.apply()
     }
 
     fun setMaxQuality(enabled: Boolean) {
-        maxQuality = enabled
+        _maxQuality = enabled
         prefs?.edit()?.putBoolean(KEY_MAX_QUALITY, enabled)?.apply()
     }
 }
