@@ -11,6 +11,7 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -26,6 +27,7 @@ data class MirnahSession(
     val type: String,        // "vip" / "free"
     val expiresAt: String?,  // raw date string from the panel, null = unlimited
     val notes: String,
+    val notice: String = "",
 ) {
     val isVip: Boolean get() = type == "vip"
     val expiresInMillis: Long? get() = MirnahCodes.parseDate(expiresAt)
@@ -37,6 +39,14 @@ data class MirnahSession(
 sealed class MirnahLoginResult {
     data class Success(val session: MirnahSession) : MirnahLoginResult()
     data class Failure(val message: String) : MirnahLoginResult()
+}
+
+/** Result of background code synchronization against codes.json. */
+sealed interface MirnahSyncResult {
+    data class UpToDate(val session: MirnahSession) : MirnahSyncResult
+    data class Updated(val session: MirnahSession, val serverChanged: Boolean) : MirnahSyncResult
+    data class Revoked(val message: String) : MirnahSyncResult
+    data object Offline : MirnahSyncResult
 }
 
 /**
@@ -52,6 +62,15 @@ object MirnahAuth {
 
     private const val PREFS = "mirnah_session"
     private const val KEY = "session"
+    private const val DEVICE_KEY = "device_id"
+
+    fun deviceId(context: Context): String {
+        val store = SecureStore(context, PREFS)
+        store.get(DEVICE_KEY)?.takeIf { it.isNotBlank() }?.let { return it }
+        val generated = UUID.randomUUID().toString().replace("-", "").take(12).uppercase(Locale.US)
+        store.put(DEVICE_KEY, generated)
+        return generated
+    }
 
     fun load(context: Context): MirnahSession? {
         val store = SecureStore(context, PREFS)
@@ -66,6 +85,7 @@ object MirnahAuth {
                 type = o.optString("type", "free").ifBlank { "free" },
                 expiresAt = o.optString("expires_at", "").takeIf { it.isNotBlank() },
                 notes = o.optString("notes"),
+                notice = o.optString("notice"),
             )
             if (s.code.isBlank() || s.dns.isBlank() || s.isExpired()) null else s
         }.getOrElse {
@@ -75,7 +95,10 @@ object MirnahAuth {
     }
 
     fun logout(context: Context) {
-        SecureStore(context, PREFS).clear()
+        val store = SecureStore(context, PREFS)
+        val dev = store.get(DEVICE_KEY)
+        store.clear()
+        if (!dev.isNullOrBlank()) store.put(DEVICE_KEY, dev)
     }
 
     private fun save(context: Context, session: MirnahSession) {
@@ -87,7 +110,59 @@ object MirnahAuth {
             .put("type", session.type)
             .put("expires_at", session.expiresAt ?: "")
             .put("notes", session.notes)
+            .put("notice", session.notice)
         SecureStore(context, PREFS).put(KEY, o.toString())
+    }
+
+    private fun validateEntry(context: Context, fallbackCode: String, entry: JSONObject): MirnahLoginResult {
+        val status = entry.optString("status", "active").lowercase(Locale.ROOT)
+        val expires = MirnahCodes.opt(entry, "expires_at", "expire_date", "expires", "expiry")
+        if (status == "used") {
+            return MirnahLoginResult.Failure("هذا الكود مستخدم من قبل")
+        }
+        val expMs = MirnahCodes.parseDate(expires)
+        if (expMs != null && expMs < System.currentTimeMillis()) {
+            return MirnahLoginResult.Failure("انتهت صلاحية هذا الكود")
+        }
+        if (status != "active") {
+            return MirnahLoginResult.Failure("هذا الكود غير مفعّل حالياً")
+        }
+        val deviceLock = entry.optBoolean("device_lock", false)
+        val lockedDeviceId = MirnahCodes.opt(entry, "device_id")
+        if (deviceLock && lockedDeviceId != null && !lockedDeviceId.equals(deviceId(context), ignoreCase = true)) {
+            return MirnahLoginResult.Failure("هذا الكود مقفل ومرتبط بجهاز آخر")
+        }
+
+        val dns = MirnahCodes.normalizeDns(
+            MirnahCodes.opt(entry, "dns", "server", "host", "panel_dns") ?: ""
+        )
+        val username = MirnahCodes.opt(entry, "username", "user", "xtream_user") ?: ""
+        val password = MirnahCodes.opt(entry, "password", "pass", "xtream_pass") ?: ""
+        if (dns.isBlank() || username.isBlank() || password.isBlank()) {
+            return MirnahLoginResult.Failure("هذا الكود لا يحتوي بيانات خادم صالحة")
+        }
+
+        val typeRaw = (MirnahCodes.opt(entry, "type", "plan") ?: "")
+            .lowercase(Locale.ROOT)
+        val type = when {
+            typeRaw == "vip" || typeRaw == "premium" -> "vip"
+            typeRaw == "free" || typeRaw == "free_trial" -> "free"
+            expires == null -> "vip"   // permanent codes are the premium tier
+            else -> "free"
+        }
+
+        return MirnahLoginResult.Success(
+            MirnahSession(
+                code = entry.optString("code").trim().ifBlank { fallbackCode },
+                dns = dns,
+                username = username,
+                password = password,
+                type = type,
+                expiresAt = expires,
+                notes = MirnahCodes.opt(entry, "notes", "note") ?: "",
+                notice = MirnahCodes.opt(entry, "notice") ?: "",
+            ),
+        )
     }
 
     /**
@@ -114,51 +189,56 @@ object MirnahAuth {
                 val entry = (entries as MirnahCodes.Fetch.Ok).list
                     .firstOrNull { it.optString("code", "").trim().equals(code, ignoreCase = true) }
                     ?: return MirnahLoginResult.Failure("الكود غير صحيح، تأكد من الكود وحاول مجدداً")
+                val res = validateEntry(context, code, entry)
+                if (res is MirnahLoginResult.Success) {
+                    MirnahBulk.invalidate(File(context.cacheDir, "mirnah_bulk"))
+                    MirnahCache.clear(context)
+                    save(context, res.session)
+                }
+                res
+            }
+        }
+    }
 
-                val status = entry.optString("status", "active").lowercase(Locale.ROOT)
-                val expires = MirnahCodes.opt(entry, "expires_at", "expire_date", "expires", "expiry")
-                if (status == "used") {
-                    return MirnahLoginResult.Failure("هذا الكود مستخدم من قبل")
-                }
-                val expMs = MirnahCodes.parseDate(expires)
-                if (expMs != null && expMs < System.currentTimeMillis()) {
-                    return MirnahLoginResult.Failure("انتهت صلاحية هذا الكود")
-                }
-                if (status != "active") {
-                    return MirnahLoginResult.Failure("هذا الكود غير مفعّل حالياً")
-                }
-
-                val dns = MirnahCodes.normalizeDns(
-                    MirnahCodes.opt(entry, "dns", "server", "host", "panel_dns") ?: ""
-                )
-                val username = MirnahCodes.opt(entry, "username", "user", "xtream_user") ?: ""
-                val password = MirnahCodes.opt(entry, "password", "pass", "xtream_pass") ?: ""
-                if (dns.isBlank() || username.isBlank() || password.isBlank()) {
-                    return MirnahLoginResult.Failure("هذا الكود لا يحتوي بيانات خادم صالحة")
-                }
-
-                val typeRaw = (MirnahCodes.opt(entry, "type", "plan") ?: "")
-                    .lowercase(Locale.ROOT)
-                val type = when {
-                    typeRaw == "vip" || typeRaw == "premium" -> "vip"
-                    typeRaw == "free" || typeRaw == "free_trial" -> "free"
-                    expires == null -> "vip"   // permanent codes are the premium tier
-                    else -> "free"
-                }
-
-                val session = MirnahSession(
-                    code = entry.optString("code").trim().ifBlank { code },
-                    dns = dns,
-                    username = username,
-                    password = password,
-                    type = type,
-                    expiresAt = expires,
-                    notes = MirnahCodes.opt(entry, "notes", "note") ?: "",
-                )
+    /** Silently sync the saved session against codes.json (updates server/notice/expiry). */
+    fun sync(context: Context, current: MirnahSession): MirnahSyncResult {
+        var entries = MirnahCodes.fetch(context)
+        if (entries is MirnahCodes.Fetch.Ok &&
+            entries.list.none { it.optString("code", "").trim().equals(current.code, ignoreCase = true) }
+        ) {
+            val backup = MirnahCodes.fetchBackup()
+            if (backup is MirnahCodes.Fetch.Ok) entries = backup
+        }
+        val list = (entries as? MirnahCodes.Fetch.Ok)?.list ?: return MirnahSyncResult.Offline
+        val entry = list.firstOrNull { it.optString("code", "").trim().equals(current.code, ignoreCase = true) }
+            ?: run {
                 MirnahBulk.invalidate(File(context.cacheDir, "mirnah_bulk"))
                 MirnahCache.clear(context)
-                save(context, session)
-                MirnahLoginResult.Success(session)
+                logout(context)
+                return MirnahSyncResult.Revoked("تم إيقاف أو استبدال هذا الكود من اللوحة")
+            }
+        return when (val res = validateEntry(context, current.code, entry)) {
+            is MirnahLoginResult.Failure -> {
+                MirnahBulk.invalidate(File(context.cacheDir, "mirnah_bulk"))
+                MirnahCache.clear(context)
+                logout(context)
+                MirnahSyncResult.Revoked(res.message)
+            }
+            is MirnahLoginResult.Success -> {
+                val next = res.session
+                if (next == current) {
+                    MirnahSyncResult.UpToDate(current)
+                } else {
+                    val serverChanged = next.dns != current.dns ||
+                        next.username != current.username ||
+                        next.password != current.password
+                    if (serverChanged) {
+                        MirnahBulk.invalidate(File(context.cacheDir, "mirnah_bulk"))
+                        MirnahCache.clear(context)
+                    }
+                    save(context, next)
+                    MirnahSyncResult.Updated(next, serverChanged)
+                }
             }
         }
     }

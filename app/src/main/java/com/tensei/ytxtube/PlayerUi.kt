@@ -2094,6 +2094,9 @@ private fun VideoDetailsBlock(
                 }
             }
             PlayerActions(state)
+            if (item.isLive && state.mirnahEpgNow != null) {
+                MirnahEpgCard(state.mirnahEpgNow, state.mirnahEpgNext)
+            }
             return
         }
         val stats = listOfNotNull(
@@ -2154,5 +2157,80 @@ private fun VideoDetailsBlock(
             onOpen = { state.sheet = PlayerSheet.Comments },
             live = isLiveStream,
         )
+    }
+}
+
+@Composable
+private fun MirnahEpgCard(now: XtEpgItem?, next: XtEpgItem?) {
+    if (now == null) return
+    val c = MaterialTheme.colorScheme
+    val fmt = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.US) }
+    val timeRange = if (now.startTimestampMs > 0 && now.stopTimestampMs > 0) {
+        "${fmt.format(java.util.Date(now.startTimestampMs))} - ${fmt.format(java.util.Date(now.stopTimestampMs))}"
+    } else null
+    Column(
+        modifier = Modifier
+            .padding(top = 14.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.surfaceContainerHigh.copy(alpha = 0.55f))
+            .border(1.dp, c.outlineVariant.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFFF2D55)),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = "يُعرض الآن",
+                color = c.primary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            if (timeRange != null) {
+                Text(
+                    text = timeRange,
+                    color = c.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = now.title,
+            color = c.onSurface,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!now.description.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = now.description,
+                color = c.onSurfaceVariant,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (next != null) {
+            Spacer(Modifier.height(8.dp))
+            val nextTime = if (next.startTimestampMs > 0) fmt.format(java.util.Date(next.startTimestampMs)) + " · " else ""
+            Text(
+                text = "التالي: $nextTime${next.title}",
+                color = c.onSurfaceVariant,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

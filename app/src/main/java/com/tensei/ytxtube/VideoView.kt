@@ -1709,13 +1709,56 @@ private fun MirnahPlayerSettingsContent(state: PlayerState, onDismiss: () -> Uni
         },
     )
 
+    var showLiveStats by remember { mutableStateOf(false) }
+
     mirnahFormatSummary(state)?.let { format ->
         PlayerSettingItem(
             icon = Icons.Rounded.Info,
             title = I18n.t("video_format", "معلومات البث والفيديو"),
             value = format,
-            onClick = null,
+            onClick = { showLiveStats = !showLiveStats },
         )
+    }
+
+    if (showLiveStats) {
+        val mStats = state.mirnahStats
+        val rows = buildList {
+            add("المحرك" to st.combo.engine.name)
+            val decLabel = when (mStats?.hardwareDecoding) {
+                true -> "عتادي (HW)"
+                false -> "برمجي FFmpeg (SW)"
+                null -> st.combo.decoder.name
+            }
+            add("مفكّك التشفير" to decLabel)
+            mStats?.resolution?.let { add("الدقة" to it) }
+            mStats?.frameRate?.takeIf { it > 1f }?.let { add("معدل الإطارات" to "${it.roundToInt()} fps") }
+            mStats?.videoCodec?.let { add("ترميز الفيديو" to it) }
+            mStats?.audioCodec?.let {
+                val ch = mStats.audioChannels?.takeIf { c -> c > 0 }?.let { c -> " ($c ch)" } ?: ""
+                add("ترميز الصوت" to "$it$ch")
+            }
+            mStats?.videoBitrateKbps?.takeIf { it > 0 }?.let { add("معدل البت" to "$it kbps") }
+            mStats?.bandwidthKbps?.takeIf { it > 0 }?.let { add("سرعة التحميل المقدّرة" to "$it kbps") }
+            mStats?.bufferedSeconds?.let { add("المخزن المؤقت" to "${it} ث") }
+            mStats?.droppedFrames?.let { add("الإطارات الساقطة" to "$it") }
+            (st.hdr ?: mStats?.hdrKind)?.let { add("HDR" to it) }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(c.surfaceContainerHigh.copy(alpha = 0.6f))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            rows.forEach { (k, v) ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(k, color = c.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(v, color = c.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 

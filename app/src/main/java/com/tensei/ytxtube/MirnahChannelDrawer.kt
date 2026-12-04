@@ -35,6 +35,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -84,6 +87,9 @@ fun MirnahChannelDrawer(
     val ctx = state.mirnahLiveContext ?: return
     val currentId = state.current?.id?.removePrefix("mirnah_live_")
     val c = MaterialTheme.colorScheme
+    val appContext = LocalContext.current
+    val sessionCode = remember { MirnahAuth.load(appContext)?.code.orEmpty() }
+    val favKeys = MirnahLibraryStore.favoriteKeys(appContext, sessionCode)
 
     BackHandler(onBack = onDismiss)
 
@@ -93,11 +99,11 @@ fun MirnahChannelDrawer(
     var query by rememberSaveable { mutableStateOf("") }
 
     val catNames = remember(ctx.categories) { ctx.categories.associate { it.id to it.name } }
-    val displayedChannels = remember(ctx, selectedCatId, query) {
-        val base = if (selectedCatId == null) {
-            ctx.allChannels
-        } else {
-            ctx.channelsByCategory[selectedCatId].orEmpty()
+    val displayedChannels = remember(ctx, selectedCatId, query, favKeys) {
+        val base = when (selectedCatId) {
+            null -> ctx.allChannels
+            "__fav__" -> ctx.allChannels.filter { MirnahLibraryStore.itemKey(MirnahItemKind.LIVE, it.id) in favKeys }
+            else -> ctx.channelsByCategory[selectedCatId].orEmpty()
         }
         val q = query.trim()
         if (q.isEmpty()) base else base.filter { it.name.contains(q, ignoreCase = true) }
@@ -268,6 +274,13 @@ fun MirnahChannelDrawer(
                         onClick = { selectedCatId = null },
                     )
                 }
+                item(key = "fav") {
+                    DrawerCategoryChip(
+                        label = "★ المفضلة",
+                        selected = selectedCatId == "__fav__",
+                        onClick = { selectedCatId = "__fav__" },
+                    )
+                }
                 items(ctx.categories, key = { it.id }) { cat ->
                     DrawerCategoryChip(
                         label = cat.name,
@@ -370,6 +383,22 @@ fun MirnahChannelDrawer(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            }
+                            if (sessionCode.isNotBlank()) {
+                                val isFav = MirnahLibraryStore.itemKey(MirnahItemKind.LIVE, ch.id) in favKeys
+                                Icon(
+                                    imageVector = if (isFav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    contentDescription = "مفضلة",
+                                    tint = if (isFav) Color(0xFFD9A62E) else Color.White.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            MirnahLibraryStore.toggleFavorite(appContext, sessionCode, MirnahItemKind.LIVE, ch.id)
+                                        }
+                                        .padding(2.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
                             }
                             if (active) {
                                 Spacer(Modifier.width(6.dp))

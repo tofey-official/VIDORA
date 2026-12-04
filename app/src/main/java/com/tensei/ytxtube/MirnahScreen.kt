@@ -33,11 +33,15 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.StarRate
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.CircularProgressIndicator
@@ -156,6 +160,7 @@ fun MirnahScreen(
                         onPlay = onPlay,
                         onPlayLive = onPlayLive,
                         onPlayEpisode = onPlayEpisode,
+                        onSessionUpdated = { session = it },
                         onLogout = {
                             onLogoutMirnah()
                             session = null
@@ -467,7 +472,19 @@ private sealed interface MirnahContentState {
         val movies: Map<String, List<XtMovie>> = emptyMap(),
         val series: Map<String, List<XtSeries>> = emptyMap(),
         val live: Map<String, List<XtLive>> = emptyMap(),
+        val allMovies: List<XtMovie> = emptyList(),
+        val allSeries: List<XtSeries> = emptyList(),
+        val allLive: List<XtLive> = emptyList(),
+        val moviesById: Map<String, XtMovie> = emptyMap(),
+        val seriesById: Map<String, XtSeries> = emptyMap(),
+        val liveById: Map<String, XtLive> = emptyMap(),
     ) : MirnahContentState
+}
+
+private sealed interface MirnahRecentEntry {
+    data class Live(val channel: XtLive) : MirnahRecentEntry
+    data class Movie(val movie: XtMovie) : MirnahRecentEntry
+    data class Series(val series: XtSeries) : MirnahRecentEntry
 }
 
 /** Episodes of the currently opened series. */
@@ -477,6 +494,8 @@ private sealed interface MirnahEpisodesState {
     data class Error(val message: String) : MirnahEpisodesState
     data class Ready(val info: XtSeriesInfo) : MirnahEpisodesState
 }
+
+private const val FAV_CAT_ID = "__fav__"
 
 /** One selectable chip in the filter rows. */
 private data class MirnahChip(val key: String, val label: String, val isKind: Boolean = false, val active: Boolean = false)
@@ -491,11 +510,19 @@ private fun MirnahContent(
     onPlay: (VideoItem) -> Unit,
     onPlayLive: (XtLive, MirnahLiveContext) -> Unit,
     onPlayEpisode: (XtEpisode, MirnahSeriesContext) -> Unit,
+    onSessionUpdated: (MirnahSession) -> Unit,
     onLogout: () -> Unit,
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) {
         com.tensei.ytxtube.mirnahplayer.VlcNatives.preload()
+    }
+    LaunchedEffect(session.code) {
+        when (val res = withContext(Dispatchers.IO) { MirnahAuth.sync(context, session) }) {
+            is MirnahSyncResult.Revoked -> onLogout()
+            is MirnahSyncResult.Updated -> onSessionUpdated(res.session)
+            is MirnahSyncResult.UpToDate, MirnahSyncResult.Offline -> Unit
+        }
     }
     val cacheDir = remember { MirnahCache.dir(context) }
     val xt = remember(session, cacheDir) {
@@ -515,6 +542,7 @@ private fun MirnahContent(
     var vodCat by rememberSaveable { mutableStateOf<String?>(null) }
     var serCat by rememberSaveable { mutableStateOf<String?>(null) }
     var liveCat by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var openSeries by remember { mutableStateOf<XtSeries?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var freshDone by remember { mutableIntStateOf(0) }
@@ -553,6 +581,12 @@ private fun MirnahContent(
                 movies = data.movies.groupBy { it.categoryId },
                 series = data.series.groupBy { it.categoryId },
                 live = data.live.groupBy { it.categoryId },
+                allMovies = data.movies,
+                allSeries = data.series,
+                allLive = data.live,
+                moviesById = data.movies.associateBy { it.id },
+                seriesById = data.series.associateBy { it.id },
+                liveById = data.live.associateBy { it.id },
             )
         }
         result.fold(
@@ -584,6 +618,9 @@ private fun MirnahContent(
             .onFailure { episodesState = MirnahEpisodesState.Error(friendlyXtreamError(it)) }
     }
 
+    val favKeys = MirnahLibraryStore.favoriteKeys(context, session.code)
+    val recentKeys = MirnahLibraryStore.recentKeys(context, session.code)
+
     val ready = state as? MirnahContentState.Ready
     val vodCatNames = remember(state) { ready?.vodCats?.associate { it.id to it.name } ?: emptyMap() }
     val serCatNames = remember(state) { ready?.serCats?.associate { it.id to it.name } ?: emptyMap() }
@@ -595,17 +632,51 @@ private fun MirnahContent(
         ordered + r.live.values.flatten().filter { seen.add(it.id) }
     }
 
-    val filteredMovies = remember(state, vodCat) {
-        val r = state as? MirnahContentState.Ready ?: return@remember emptyList<XtMovie>()
-        vodCat?.let { r.movies[it] } ?: emptyList()
+    val filteredMovies = remember(state, vodCat, favKeys) {
+        val r = ready ?: return@remember emptyList<XtMovie>()
+        if (vodCat == FAV_CAT_ID) {
+            r.allMovies.filter { MirnahLibraryStore.itemKey(MirnahItemKind.VOD, it.id) in favKeys }
+        } else {
+            vodCat?.let { r.movies[it] } ?: emptyList()
+        }
     }
-    val filteredSeries = remember(state, serCat) {
-        val r = state as? MirnahContentState.Ready ?: return@remember emptyList<XtSeries>()
-        serCat?.let { r.series[it] } ?: emptyList()
+    val filteredSeries = remember(state, serCat, favKeys) {
+        val r = ready ?: return@remember emptyList<XtSeries>()
+        if (serCat == FAV_CAT_ID) {
+            r.allSeries.filter { MirnahLibraryStore.itemKey(MirnahItemKind.SERIES, it.id) in favKeys }
+        } else {
+            serCat?.let { r.series[it] } ?: emptyList()
+        }
     }
-    val filteredLive = remember(state, liveCat) {
-        val r = state as? MirnahContentState.Ready ?: return@remember emptyList<XtLive>()
-        liveCat?.let { r.live[it] } ?: emptyList()
+    val filteredLive = remember(state, liveCat, favKeys, allLiveChannels) {
+        val r = ready ?: return@remember emptyList<XtLive>()
+        if (liveCat == FAV_CAT_ID) {
+            allLiveChannels.filter { MirnahLibraryStore.itemKey(MirnahItemKind.LIVE, it.id) in favKeys }
+        } else {
+            liveCat?.let { r.live[it] } ?: emptyList()
+        }
+    }
+
+    val trimmedQuery = searchQuery.trim()
+    val searchResults = remember(ready, trimmedQuery) {
+        if (ready == null || trimmedQuery.isEmpty()) null
+        else Triple(
+            allLiveChannels.filter { it.name.contains(trimmedQuery, ignoreCase = true) }.take(50),
+            ready.allMovies.filter { it.name.contains(trimmedQuery, ignoreCase = true) }.take(50),
+            ready.allSeries.filter { it.name.contains(trimmedQuery, ignoreCase = true) }.take(50),
+        )
+    }
+
+    val recentEntries = remember(ready, recentKeys) {
+        if (ready == null) emptyList()
+        else recentKeys.mapNotNull { key ->
+            when {
+                key.startsWith("live:") -> ready.liveById[key.removePrefix("live:")]?.let { MirnahRecentEntry.Live(it) }
+                key.startsWith("vod:") -> ready.moviesById[key.removePrefix("vod:")]?.let { MirnahRecentEntry.Movie(it) }
+                key.startsWith("ser:") -> ready.seriesById[key.removePrefix("ser:")]?.let { MirnahRecentEntry.Series(it) }
+                else -> null
+            }
+        }
     }
 
     // Chip rows per tab
@@ -615,12 +686,14 @@ private fun MirnahContent(
                 MirnahChip("kind:0", "أفلام", isKind = true, active = kind == 0),
                 MirnahChip("kind:1", "مسلسلات", isKind = true, active = kind == 1),
             )
+            val favChip = MirnahChip("cat:$FAV_CAT_ID", "★ المفضلة")
             val cats = (if (kind == 0) ready?.vodCats else ready?.serCats).orEmpty()
-            kindChips + cats.map { MirnahChip("cat:${it.id}", it.name) }
+            kindChips + favChip + cats.map { MirnahChip("cat:${it.id}", it.name) }
         }
         else -> {
+            val favChip = MirnahChip("cat:$FAV_CAT_ID", "★ المفضلة")
             val cats = ready?.liveCats.orEmpty()
-            cats.map { MirnahChip("cat:${it.id}", it.name) }
+            listOf(favChip) + cats.map { MirnahChip("cat:${it.id}", it.name) }
         }
     }
     val selectedChipKey = when (selectedTab) {
@@ -649,6 +722,12 @@ private fun MirnahContent(
                 })
             }
 
+            if (session.notice.isNotBlank()) {
+                item(key = "notice") {
+                    MirnahNoticeStrip(session.notice)
+                }
+            }
+
             item(key = "tabs") {
                 MirnahTabRow(
                     selected = selectedTab,
@@ -662,7 +741,44 @@ private fun MirnahContent(
                 )
             }
 
-            val showChips = state !is MirnahContentState.Error && (openSeries == null || selectedTab == 1)
+            if (ready != null && (openSeries == null || selectedTab == 1)) {
+                item(key = "search_bar") {
+                    MirnahSearchBar(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                    )
+                }
+            }
+
+            if (trimmedQuery.isEmpty() && recentEntries.isNotEmpty() && ready != null && (openSeries == null || selectedTab == 1)) {
+                item(key = "recent_rail") {
+                    MirnahRecentRail(
+                        entries = recentEntries,
+                        onOpenLive = { ch ->
+                            Net.prewarm(xt.prewarmUrl())
+                            val liveCtx = MirnahLiveContext(
+                                xt = xt,
+                                categories = ready.liveCats,
+                                channelsByCategory = ready.live,
+                                allChannels = allLiveChannels,
+                                currentCategoryId = ch.categoryId,
+                            )
+                            onPlayLive(ch, liveCtx)
+                        },
+                        onOpenMovie = { mv ->
+                            MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.VOD, mv.id)
+                            playXt(mv.videoItem(xt))
+                        },
+                        onOpenSeries = { ser ->
+                            selectedTab = 0
+                            kind = 1
+                            openSeries = ser
+                        },
+                    )
+                }
+            }
+
+            val showChips = state !is MirnahContentState.Error && trimmedQuery.isEmpty() && (openSeries == null || selectedTab == 1)
             if (showChips) {
                 item(key = "chips") {
                     MirnahChips(
@@ -688,6 +804,7 @@ private fun MirnahContent(
                 }
             }
 
+            val resSearch = searchResults
             when {
                 openSeries != null && selectedTab == 0 -> {
                     val series = openSeries
@@ -716,6 +833,7 @@ private fun MirnahContent(
                                                 modifier = Modifier.animateItem(),
                                                 onClick = {
                                                     Net.prewarm(xt.prewarmUrl())
+                                                    MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.SERIES, series.id)
                                                     onPlayEpisode(ep, MirnahSeriesContext(xt, series, allSeriesEps))
                                                 },
                                             )
@@ -738,23 +856,116 @@ private fun MirnahContent(
                 state is MirnahContentState.Error -> item(key = "error") {
                     MirnahErrorCard((state as MirnahContentState.Error).message, retryLabel = "إعادة المحاولة") { reloadKey++ }
                 }
+                resSearch != null -> {
+                    val (matchedLive, matchedMovies, matchedSeries) = resSearch
+                    if (matchedLive.isEmpty() && matchedMovies.isEmpty() && matchedSeries.isEmpty()) {
+                        item(key = "search_empty") { MirnahEmptyRow("لا توجد نتائج مطابقة للبحث") }
+                    } else {
+                        val showLive: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
+                            if (matchedLive.isNotEmpty()) {
+                                item(key = "sh_live") { MirnahSectionTitle("القنوات المباشرة (${matchedLive.size})") }
+                                items(matchedLive, key = { "sl${it.id}" }) { channel ->
+                                    MirnahLiveCard(
+                                        channel = channel,
+                                        catName = liveCatNames[channel.categoryId],
+                                        favorite = MirnahLibraryStore.itemKey(MirnahItemKind.LIVE, channel.id) in favKeys,
+                                        onToggleFavorite = {
+                                            MirnahLibraryStore.toggleFavorite(context, session.code, MirnahItemKind.LIVE, channel.id)
+                                        },
+                                        modifier = Modifier.animateItem(),
+                                        onClick = {
+                                            Net.prewarm(xt.prewarmUrl())
+                                            val liveCtx = MirnahLiveContext(
+                                                xt = xt,
+                                                categories = ready?.liveCats.orEmpty(),
+                                                channelsByCategory = ready?.live.orEmpty(),
+                                                allChannels = allLiveChannels,
+                                                currentCategoryId = channel.categoryId,
+                                            )
+                                            onPlayLive(channel, liveCtx)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        val showMoviesAndSeries: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
+                            if (matchedMovies.isNotEmpty()) {
+                                item(key = "sh_vod") { MirnahSectionTitle("الأفلام (${matchedMovies.size})") }
+                                items(matchedMovies, key = { "sm${it.id}" }) { movie ->
+                                    MirnahMovieCard(
+                                        movie = movie,
+                                        catName = vodCatNames[movie.categoryId],
+                                        favorite = MirnahLibraryStore.itemKey(MirnahItemKind.VOD, movie.id) in favKeys,
+                                        onToggleFavorite = {
+                                            MirnahLibraryStore.toggleFavorite(context, session.code, MirnahItemKind.VOD, movie.id)
+                                        },
+                                        modifier = Modifier.animateItem(),
+                                        onClick = {
+                                            MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.VOD, movie.id)
+                                            playXt(movie.videoItem(xt))
+                                        },
+                                    )
+                                }
+                            }
+                            if (matchedSeries.isNotEmpty()) {
+                                item(key = "sh_ser") { MirnahSectionTitle("المسلسلات (${matchedSeries.size})") }
+                                items(matchedSeries, key = { "ss${it.id}" }) { series ->
+                                    MirnahSeriesCard(
+                                        series = series,
+                                        catName = serCatNames[series.categoryId],
+                                        favorite = MirnahLibraryStore.itemKey(MirnahItemKind.SERIES, series.id) in favKeys,
+                                        onToggleFavorite = {
+                                            MirnahLibraryStore.toggleFavorite(context, session.code, MirnahItemKind.SERIES, series.id)
+                                        },
+                                        modifier = Modifier.animateItem(),
+                                        onClick = {
+                                            selectedTab = 0
+                                            kind = 1
+                                            openSeries = series
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        if (selectedTab == 1) {
+                            showLive()
+                            showMoviesAndSeries()
+                        } else {
+                            showMoviesAndSeries()
+                            showLive()
+                        }
+                    }
+                }
                 selectedTab == 0 -> {
                     if (kind == 0) {
-                        if (filteredMovies.isEmpty()) item(key = "empty_m") { MirnahEmptyRow("لا يوجد محتوى في هذا القسم") }
+                        val emptyMsg = if (vodCat == FAV_CAT_ID) "لا توجد أفلام في المفضلة بعد — اضغط ★ لحفظ فيلم" else "لا يوجد محتوى في هذا القسم"
+                        if (filteredMovies.isEmpty()) item(key = "empty_m") { MirnahEmptyRow(emptyMsg) }
                         items(filteredMovies, key = { "m${it.id}" }) { movie ->
                             MirnahMovieCard(
                                 movie = movie,
                                 catName = vodCatNames[movie.categoryId],
+                                favorite = MirnahLibraryStore.itemKey(MirnahItemKind.VOD, movie.id) in favKeys,
+                                onToggleFavorite = {
+                                    MirnahLibraryStore.toggleFavorite(context, session.code, MirnahItemKind.VOD, movie.id)
+                                },
                                 modifier = Modifier.animateItem(),
-                                onClick = { playXt(movie.videoItem(xt)) },
+                                onClick = {
+                                    MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.VOD, movie.id)
+                                    playXt(movie.videoItem(xt))
+                                },
                             )
                         }
                     } else {
-                        if (filteredSeries.isEmpty()) item(key = "empty_s") { MirnahEmptyRow("لا يوجد محتوى في هذا القسم") }
+                        val emptyMsg = if (serCat == FAV_CAT_ID) "لا توجد مسلسلات في المفضلة بعد — اضغط ★ لحفظ مسلسل" else "لا يوجد محتوى في هذا القسم"
+                        if (filteredSeries.isEmpty()) item(key = "empty_s") { MirnahEmptyRow(emptyMsg) }
                         items(filteredSeries, key = { "s${it.id}" }) { series ->
                             MirnahSeriesCard(
                                 series = series,
                                 catName = serCatNames[series.categoryId],
+                                favorite = MirnahLibraryStore.itemKey(MirnahItemKind.SERIES, series.id) in favKeys,
+                                onToggleFavorite = {
+                                    MirnahLibraryStore.toggleFavorite(context, session.code, MirnahItemKind.SERIES, series.id)
+                                },
                                 modifier = Modifier.animateItem(),
                                 onClick = { openSeries = series },
                             )
@@ -762,18 +973,27 @@ private fun MirnahContent(
                     }
                 }
                 else -> {
-                    if (filteredLive.isEmpty()) item(key = "empty_l") { MirnahEmptyRow("لا توجد قنوات في هذا القسم") }
+                    val emptyMsg = if (liveCat == FAV_CAT_ID) "لا توجد قنوات في المفضلة بعد — اضغط ★ لحفظ قناة" else "لا توجد قنوات في هذا القسم"
+                    if (filteredLive.isEmpty()) item(key = "empty_l") { MirnahEmptyRow(emptyMsg) }
                     items(filteredLive, key = { "l${it.id}" }) { channel ->
                         MirnahLiveCard(
                             channel = channel,
                             catName = liveCatNames[channel.categoryId],
+                            favorite = MirnahLibraryStore.itemKey(MirnahItemKind.LIVE, channel.id) in favKeys,
+                            onToggleFavorite = {
+                                MirnahLibraryStore.toggleFavorite(context, session.code, MirnahItemKind.LIVE, channel.id)
+                            },
                             modifier = Modifier.animateItem(),
                             onClick = {
                                 Net.prewarm(xt.prewarmUrl())
                                 val liveCtx = MirnahLiveContext(
                                     xt = xt,
                                     categories = ready?.liveCats.orEmpty(),
-                                    channelsByCategory = ready?.live.orEmpty(),
+                                    channelsByCategory = if (liveCat == FAV_CAT_ID) {
+                                        ready?.live.orEmpty() + (FAV_CAT_ID to filteredLive)
+                                    } else {
+                                        ready?.live.orEmpty()
+                                    },
                                     allChannels = allLiveChannels,
                                     currentCategoryId = liveCat,
                                 )
@@ -1166,11 +1386,13 @@ private fun BoxScope.MirnahRatingPill(rating: String) {
     }
 }
 
-/** Movie card, YouTube-style with the real cover and rating. */
+/** Movie card, YouTube-style with the real cover, rating, and favorite star. */
 @Composable
 private fun MirnahMovieCard(
     movie: XtMovie,
     catName: String?,
+    favorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -1182,6 +1404,7 @@ private fun MirnahMovieCard(
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         MirnahCoverThumb(image = movie.icon, name = movie.name, seed = movie.id) {
+            MirnahFavoriteBadge(favorite = favorite, onClick = onToggleFavorite)
             if (!movie.rating.isNullOrBlank()) MirnahRatingPill(movie.rating)
         }
 
@@ -1213,6 +1436,8 @@ private fun MirnahMovieCard(
 private fun MirnahSeriesCard(
     series: XtSeries,
     catName: String?,
+    favorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -1224,6 +1449,7 @@ private fun MirnahSeriesCard(
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         MirnahCoverThumb(image = series.cover, name = series.name, seed = series.id) {
+            MirnahFavoriteBadge(favorite = favorite, onClick = onToggleFavorite)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -1273,11 +1499,13 @@ private fun MirnahSeriesCard(
     }
 }
 
-/** Live channel card with the red live badge. */
+/** Live channel card with the red live badge and favorite star. */
 @Composable
 private fun MirnahLiveCard(
     channel: XtLive,
     catName: String?,
+    favorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -1289,6 +1517,7 @@ private fun MirnahLiveCard(
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         MirnahCoverThumb(image = channel.icon, name = channel.name, seed = channel.id) {
+            MirnahFavoriteBadge(favorite = favorite, onClick = onToggleFavorite)
             MirnahLivePill()
         }
 
@@ -1322,6 +1551,246 @@ private fun MirnahLiveCard(
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
             )
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.MirnahFavoriteBadge(
+    favorite: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(8.dp)
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = if (favorite) 0.78f else 0.56f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+            contentDescription = "مفضلة",
+            tint = if (favorite) MirnahVipGold else Color.White.copy(alpha = 0.88f),
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun MirnahNoticeStrip(notice: String) {
+    val c = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.primary.copy(alpha = 0.12f))
+            .border(1.dp, c.primary.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Info, contentDescription = null, tint = c.primary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = notice,
+            color = c.onSurface,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun MirnahSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.surfaceContainerHigh.copy(alpha = 0.72f))
+            .border(1.dp, c.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = c.onSurfaceVariant, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text(
+                    text = "ابحث في القنوات والأفلام والمسلسلات…",
+                    color = c.onSurfaceVariant.copy(alpha = 0.7f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = c.onSurface,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                cursorBrush = SolidColor(c.primary),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (query.isNotEmpty()) {
+            Icon(
+                imageVector = Icons.Rounded.Clear,
+                contentDescription = "مسح البحث",
+                tint = c.onSurfaceVariant,
+                modifier = Modifier
+                    .size(19.dp)
+                    .clip(CircleShape)
+                    .clickable { onQueryChange("") },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MirnahSectionTitle(title: String) {
+    val c = MaterialTheme.colorScheme
+    Text(
+        text = title,
+        color = c.primary,
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 13.5.sp,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun MirnahRecentRail(
+    entries: List<MirnahRecentEntry>,
+    onOpenLive: (XtLive) -> Unit,
+    onOpenMovie: (XtMovie) -> Unit,
+    onOpenSeries: (XtSeries) -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp)) {
+        Text(
+            text = "شوهد مؤخراً",
+            color = c.onSurface,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.5.sp,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(entries, key = {
+                when (it) {
+                    is MirnahRecentEntry.Live -> "rl_${it.channel.id}"
+                    is MirnahRecentEntry.Movie -> "rm_${it.movie.id}"
+                    is MirnahRecentEntry.Series -> "rs_${it.series.id}"
+                }
+            }) { entry ->
+                val title: String
+                val image: String?
+                val seed: String
+                val badge: String
+                val progress: Float?
+                val onClick: () -> Unit
+                when (entry) {
+                    is MirnahRecentEntry.Live -> {
+                        title = entry.channel.name
+                        image = entry.channel.icon
+                        seed = entry.channel.id
+                        badge = "مباشر"
+                        progress = null
+                        onClick = { onOpenLive(entry.channel) }
+                    }
+                    is MirnahRecentEntry.Movie -> {
+                        title = entry.movie.name
+                        image = entry.movie.icon
+                        seed = entry.movie.id
+                        badge = "فيلم"
+                        progress = ResumeStore.progress("mirnah_vod_${entry.movie.id}")
+                        onClick = { onOpenMovie(entry.movie) }
+                    }
+                    is MirnahRecentEntry.Series -> {
+                        title = entry.series.name
+                        image = entry.series.cover
+                        seed = entry.series.id
+                        badge = "مسلسل"
+                        progress = null
+                        onClick = { onOpenSeries(entry.series) }
+                    }
+                }
+                val colors = MirnahThumbGradients[(seed.hashCode() and 0x7FFFFFFF) % MirnahThumbGradients.size]
+                Column(
+                    modifier = Modifier
+                        .width(138.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .pressable(pressedScale = 0.96f, onClick = onClick),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Brush.linearGradient(colors)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = title.trim().firstOrNull()?.toString() ?: "م",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp,
+                        )
+                        if (!image.isNullOrBlank()) {
+                            AsyncImage(
+                                model = image,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (entry is MirnahRecentEntry.Live) MirnahLiveRed else Color.Black.copy(alpha = 0.72f))
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        ) {
+                            Text(badge, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (progress != null && progress > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth(progress)
+                                    .height(3.dp)
+                                    .background(MirnahLiveRed),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = title,
+                        color = c.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

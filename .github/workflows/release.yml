@@ -58,6 +58,8 @@ jobs:
           body: |
             ## VIDORA Official Release
 
+            • Mirnah IPTV dual-engine player (ExoPlayer+FFmpeg & LibVLC)
+            • Live TV quick channel drawer, EPG & in-tab search/favorites
             • Rebranded to VIDORA
             • Liquid Glass UI
             • Ad-free YouTube & YouTube Music playback

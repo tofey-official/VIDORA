@@ -74,8 +74,13 @@ class PlayerState(private val scope: CoroutineScope) {
         private set
     var mirnahStats by mutableStateOf<EngineStats?>(null)
         private set
+    var mirnahEpgNow by mutableStateOf<XtEpgItem?>(null)
+        private set
+    var mirnahEpgNext by mutableStateOf<XtEpgItem?>(null)
+        private set
 
     private var mirnahPausedByBackground = false
+    private var mirnahEpgJob: Job? = null
 
     val isMirnah: Boolean
         get() = current?.let { isMirnahItem(it) } == true
@@ -321,6 +326,20 @@ class PlayerState(private val scope: CoroutineScope) {
         isMusicMode = false
         AudioOnly.set(false)
         if (expand) expanded = true
+        mirnahEpgJob?.cancel()
+        mirnahEpgNow = null
+        mirnahEpgNext = null
+        mirnahEpgJob = scope.launch {
+            val list = runCatching { context.xt.shortEpg(channel.id, limit = 2) }.getOrDefault(emptyList())
+            val nowMs = System.currentTimeMillis()
+            val curIdx = list.indexOfFirst { it.stopTimestampMs == 0L || it.stopTimestampMs > nowMs }
+                .let { if (it >= 0) it else 0 }
+            mirnahEpgNow = list.getOrNull(curIdx)
+            mirnahEpgNext = list.getOrNull(curIdx + 1)
+        }
+        MirnahAuth.load(YTXTubeApplication.appContext)?.code?.let { code ->
+            MirnahLibraryStore.recordRecent(YTXTubeApplication.appContext, code, MirnahItemKind.LIVE, channel.id)
+        }
         if (current?.id == item.id && error == null) return
         known[item.id] = item
         show(item, startPlayback = true)
@@ -330,10 +349,16 @@ class PlayerState(private val scope: CoroutineScope) {
         mirnahSeriesContext = context
         mirnahLiveContext = null
         mirnahChannelDrawerOpen = false
+        mirnahEpgJob?.cancel()
+        mirnahEpgNow = null
+        mirnahEpgNext = null
         val item = episode.videoItem(context.xt, context.series)
         isMusicMode = false
         AudioOnly.set(false)
         if (expand) expanded = true
+        MirnahAuth.load(YTXTubeApplication.appContext)?.code?.let { code ->
+            MirnahLibraryStore.recordRecent(YTXTubeApplication.appContext, code, MirnahItemKind.SERIES, context.series.id)
+        }
         if (current?.id == item.id && error == null) return
         known[item.id] = item
         show(item, startPlayback = true)
@@ -1088,6 +1113,10 @@ class PlayerState(private val scope: CoroutineScope) {
     private fun releaseMirnahSession() {
         mirnahCollectJob?.cancel()
         mirnahCollectJob = null
+        mirnahEpgJob?.cancel()
+        mirnahEpgJob = null
+        mirnahEpgNow = null
+        mirnahEpgNext = null
         mirnahPausedByBackground = false
         mirnahTracksLoadedForKey = null
         mirnahEndedHandledForKey = null

@@ -1,5 +1,6 @@
 package com.tensei.ytxtube
 
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -8,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /** Credentials rejected by the server (auth=0) — distinct from network failures. */
 class XtreamAuthException : IOException("AUTH")
@@ -63,6 +65,14 @@ data class XtSeriesInfo(
     val episodes: Map<Int, List<XtEpisode>>,
 )
 
+/** Short EPG entry for a live channel from get_short_epg. */
+data class XtEpgItem(
+    val title: String,
+    val startTimestampMs: Long,
+    val stopTimestampMs: Long,
+    val description: String? = null,
+)
+
 /**
  * Minimal Xtream Codes API client for مرناة.
  *
@@ -81,6 +91,7 @@ class XtreamClient(
     private val base = MirnahCodes.normalizeDns(dns)
     private val fp = MirnahCache.fingerprint(dns, username, password)
     val fingerprint: String get() = fp
+    private val epgCache = ConcurrentHashMap<String, Pair<Long, List<XtEpgItem>>>()
 
     /** Verify credentials; throws [XtreamAuthException] when rejected. */
     suspend fun checkAuth() {
@@ -190,6 +201,62 @@ class XtreamClient(
         }
         grouped.values.forEach { it.sortBy { e -> e.number } }
         XtSeriesInfo(seasons = grouped.keys.sorted(), episodes = grouped)
+    }
+
+    /** Fetch upcoming/current EPG entries for a live channel (5-minute in-memory cache). */
+    suspend fun shortEpg(streamId: String, limit: Int = 2): List<XtEpgItem> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        epgCache[streamId]?.let { (ts, items) ->
+            if (now - ts < 5 * 60_000L) return@withContext items
+        }
+        val parsed = runCatching {
+            val builder = "$base/player_api.php".toHttpUrlOrNull()?.newBuilder() ?: return@runCatching emptyList()
+            builder.addQueryParameter("username", username)
+            builder.addQueryParameter("password", password)
+            builder.addQueryParameter("action", "get_short_epg")
+            builder.addQueryParameter("stream_id", streamId)
+            builder.addQueryParameter("limit", limit.toString())
+            val req = Request.Builder().url(builder.build()).header("User-Agent", Net.USER_AGENT).build()
+            val body = Net.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                resp.body?.string().orEmpty()
+            }
+            val arr = JSONObject(body).optJSONArray("epg_listings") ?: return@runCatching emptyList()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val rawTitle = o.optString("title").trim()
+                if (rawTitle.isBlank()) return@mapNotNull null
+                val title = decodeEpgText(rawTitle).ifBlank { return@mapNotNull null }
+                val startSec = o.optString("start_timestamp").toLongOrNull()
+                    ?: o.optLong("start_timestamp", 0L)
+                val stopSec = o.optString("stop_timestamp").toLongOrNull()
+                    ?: o.optLong("stop_timestamp", 0L)
+                val desc = o.optString("description", "").takeIf { it.isNotBlank() }?.let(::decodeEpgText)
+                XtEpgItem(
+                    title = clean(title),
+                    startTimestampMs = if (startSec > 0) startSec * 1000L else 0L,
+                    stopTimestampMs = if (stopSec > 0) stopSec * 1000L else 0L,
+                    description = desc?.takeIf { it.isNotBlank() },
+                )
+            }.sortedBy { it.startTimestampMs }
+        }.getOrDefault(emptyList())
+        epgCache[streamId] = now to parsed
+        parsed
+    }
+
+    private fun decodeEpgText(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val looksBase64 = trimmed.length >= 4 &&
+            trimmed.length % 4 == 0 &&
+            trimmed.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' }
+        if (!looksBase64) return trimmed
+        val decoded = runCatching {
+            String(Base64.decode(trimmed, Base64.DEFAULT), Charsets.UTF_8).trim()
+        }.getOrNull() ?: return trimmed
+        val valid = decoded.isNotBlank() &&
+            decoded.none { it == '\uFFFD' || (it.code in 0..31 && it != '\n' && it != '\r' && it != '\t') }
+        return if (valid) decoded else trimmed
     }
 
     // ---- stream URLs ------------------------------------------------------
