@@ -143,7 +143,7 @@ class MirnahPlaybackSession(
         0 -> if (engineKind == EngineKind.VLC) {
             "VLC/3.0.18 LibVLC/3.0.18"
         } else {
-            "ExoPlayerLib/2.18.0 (Linux;Android ${Build.VERSION.SDK_INT})"
+            "ExoPlayerLib/2.18.6 (Linux;Android ${Build.VERSION.SDK_INT})"
         }
         1 -> "IPTVSmartersPro"
         2 -> "Lavf/60.16.100"

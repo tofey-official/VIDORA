@@ -1,5 +1,6 @@
 package com.tensei.ytxtube.mirnahplayer
 
+import android.content.Context
 import android.net.Uri
 import android.view.Surface
 import androidx.annotation.OptIn
@@ -7,9 +8,18 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cache.CacheDataSink
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
@@ -21,6 +31,7 @@ import androidx.media3.extractor.ForwardingExtractorsFactory
 import androidx.media3.extractor.ForwardingTrackOutput
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -122,7 +133,10 @@ internal class HostSurfaceVideoRenderer(builder: Builder) : MediaCodecVideoRende
 
 @UnstableApi
 object LiveCaptions {
-    const val TS_FLAGS: Int = DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+    const val TS_FLAGS: Int =
+        DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS or
+            DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS
 
     val CLOSED_CAPTION_FORMATS: List<Format> = listOf(
         Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_CEA608).setAccessibilityChannel(1).build(),
@@ -131,7 +145,8 @@ object LiveCaptions {
     fun extractorsFactory(probe: CcProbe = CcProbe()): ExtractorsFactory = ProbingFactory(
         DefaultExtractorsFactory()
             .setTsExtractorFlags(TS_FLAGS)
-            .setTsSubtitleFormats(CLOSED_CAPTION_FORMATS),
+            .setTsSubtitleFormats(CLOSED_CAPTION_FORMATS)
+            .setConstantBitrateSeekingEnabled(true),
         probe,
     )
 
@@ -186,5 +201,72 @@ object LiveCaptions {
         MimeTypes.APPLICATION_CEA608 -> if (accessibilityChannel > 0) "CC$accessibilityChannel" else "CC"
         MimeTypes.APPLICATION_CEA708 -> if (accessibilityChannel > 0) "CC $accessibilityChannel (708)" else "CC (708)"
         else -> null
+    }
+}
+
+/**
+ * Retry policy for Mirnah/Xtream streams: retries fast on transient edge proxy/EOF drops
+ * while failing fast on 404/410 and letting session-level UA fallback handle 401/403/407.
+ */
+@UnstableApi
+internal class MirnahIptvLoadErrorPolicy : DefaultLoadErrorHandlingPolicy(10) {
+    override fun getRetryDelayMsFor(errorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val ex = errorInfo.exception
+        if (ex is HttpDataSource.InvalidResponseCodeException) {
+            when (ex.responseCode) {
+                404, 410 -> return C.TIME_UNSET
+                401, 403, 407, 458 -> if (errorInfo.errorCount > 2) return C.TIME_UNSET
+                500, 502, 503 -> if (errorInfo.errorCount > 4) return C.TIME_UNSET
+            }
+        }
+        return (500L * errorInfo.errorCount).coerceAtMost(2_500L)
+    }
+
+    override fun getMinimumLoadableRetryCount(dataType: Int): Int = 10
+}
+
+/**
+ * Compact 256 MB LRU disk cache for VOD/Series so partial header reads and seek
+ * windows survive transient server TCP resets without restarting from byte 0.
+ */
+@UnstableApi
+object MirnahVodCache {
+    private const val MAX_BYTES = 256L * 1024L * 1024L
+
+    @Volatile private var cache: SimpleCache? = null
+    @Volatile private var db: StandaloneDatabaseProvider? = null
+
+    @Synchronized
+    private fun get(context: Context): SimpleCache? {
+        cache?.let { return it }
+        return runCatching {
+            val appCtx = context.applicationContext
+            val provider = db ?: StandaloneDatabaseProvider(appCtx).also { db = it }
+            SimpleCache(
+                File(appCtx.cacheDir, "mirnah_vod_cache"),
+                LeastRecentlyUsedCacheEvictor(MAX_BYTES),
+                provider,
+            ).also { cache = it }
+        }.getOrNull()
+    }
+
+    fun wrap(context: Context, upstream: DataSource.Factory): DataSource.Factory {
+        val simple = get(context) ?: return upstream
+        return CacheDataSource.Factory()
+            .setCache(simple)
+            .setUpstreamDataSourceFactory(upstream)
+            .setCacheWriteDataSinkFactory(
+                CacheDataSink.Factory()
+                    .setCache(simple)
+                    .setFragmentSize(2L * 1024L * 1024L),
+            )
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    @Synchronized
+    fun release() {
+        runCatching { cache?.release() }
+        cache = null
+        db = null
     }
 }

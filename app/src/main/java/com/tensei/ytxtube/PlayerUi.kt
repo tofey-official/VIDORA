@@ -2264,6 +2264,9 @@ private fun LazyListScope.mirnahRelatedSection(
     keyPrefix: String,
 ) {
     val item = state.current ?: return
+    // Defer below-player poster image fetches until the active stream has rendered
+    // its first frame so thumbnail requests never compete with startup buffering.
+    val loadThumbs = state.mirnahSessionState.hasPicture || state.error != null
     when {
         item.id.startsWith("mirnah_vod_") && state.mirnahSuggestedMovies.isNotEmpty() -> {
             val ctx = state.mirnahVodContext ?: return
@@ -2320,7 +2323,7 @@ private fun LazyListScope.mirnahRelatedSection(
                     MirnahRelatedMediaRow(
                         title = movie.name,
                         subtitle = sub,
-                        thumbUrl = movie.icon,
+                        thumbUrl = if (loadThumbs) movie.icon else null,
                         fallbackLabel = movie.name.trim().firstOrNull()?.toString() ?: "ف",
                         seed = movie.id,
                         resumeKey = "mirnah_vod_${movie.id}",
@@ -2368,7 +2371,7 @@ private fun LazyListScope.mirnahRelatedSection(
                     MirnahRelatedMediaRow(
                         title = epTitle,
                         subtitle = sub,
-                        thumbUrl = ep.image ?: ctx.series.cover,
+                        thumbUrl = if (loadThumbs) (ep.image ?: ctx.series.cover) else null,
                         fallbackLabel = if (ep.number > 0) "${ep.number}" else "▶",
                         seed = ep.id,
                         resumeKey = "mirnah_ep_${ep.id}",

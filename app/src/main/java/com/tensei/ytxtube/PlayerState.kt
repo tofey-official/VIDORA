@@ -337,7 +337,6 @@ class PlayerState(private val scope: CoroutineScope) {
         mirnahEpgJob?.cancel()
         mirnahEpgNow = null
         mirnahEpgNext = null
-        Net.prewarm(context.xt.prewarmUrl())
         val catName = context.categoryNames[movie.categoryId]
         val item = movie.videoItem(context.xt, catName)
         isMusicMode = false
@@ -502,7 +501,7 @@ class PlayerState(private val scope: CoroutineScope) {
         endHoldSpeed()
         openedAt = android.os.SystemClock.elapsedRealtime()
         Log.i("YTXTubeTime", "open ${item.id}")
-        if (startPlayback) Net.prewarmMediaConnection()
+        if (startPlayback && !isMirnahItem(item)) Net.prewarmMediaConnection()
         current = item
         if (isMusicMode) RecentMusic.record(item)
         details = null

@@ -24,9 +24,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -46,13 +46,11 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
-import com.tensei.ytxtube.Net
 import com.tensei.ytxtube.R
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 @UnstableApi
@@ -196,24 +194,21 @@ class MirnahExoEngine(
             }
             .build()
 
-        val connectMs = if (config.isLive) 6_000L else 10_000L
-        val readMs = if (config.isLive) 8_000L else 20_000L
-        val okClient = Net.mediaClient.newBuilder()
-            .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
-            .readTimeout(readMs, TimeUnit.MILLISECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .retryOnConnectionFailure(true)
-            .build()
-
-        val http = OkHttpDataSource.Factory(okClient)
+        val connectMs = if (config.isLive) 6_000 else 10_000
+        val readMs = if (config.isLive) 8_000 else 20_000
+        val http = DefaultHttpDataSource.Factory()
             .setUserAgent(config.userAgent)
             .setDefaultRequestProperties(config.headers)
+            .setConnectTimeoutMs(connectMs)
+            .setReadTimeoutMs(readMs)
+            .setAllowCrossProtocolRedirects(true)
             .setTransferListener(transferCounter)
 
-        val dataSources = DefaultDataSource.Factory(ctx, http)
+        val upstreamSources = DefaultDataSource.Factory(ctx, http)
+        val dataSources = if (config.isLive) upstreamSources else MirnahVodCache.wrap(ctx, upstreamSources)
         val mediaSources = DefaultMediaSourceFactory(ctx, LiveCaptions.extractorsFactory(ccProbe))
             .setDataSourceFactory(dataSources)
+            .setLoadErrorHandlingPolicy(MirnahIptvLoadErrorPolicy())
 
         val renderers = AudioOnlyFfmpegRenderersFactory(ctx).apply {
             setEnableDecoderFallback(true)

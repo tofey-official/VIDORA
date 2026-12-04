@@ -1705,6 +1705,7 @@ private fun StorageUsageContent(context: Context, onCacheCleared: () -> Unit) {
                         withContext(Dispatchers.IO) {
                             StreamCache.invalidateAll()
                             Downloads.deleteAllDownloadsAndWork()
+                            com.tensei.ytxtube.mirnahplayer.MirnahVodCache.release()
                             runCatching {
                                 context.cacheDir.deleteRecursively()
                                 context.externalCacheDir?.deleteRecursively()

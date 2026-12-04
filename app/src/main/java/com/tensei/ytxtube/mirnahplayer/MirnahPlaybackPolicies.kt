@@ -87,7 +87,7 @@ object PlaybackPlanner {
     fun classifyExo(errorCode: Int, httpStatus: Int?): PlayErrorKind = when {
         errorCode == 1002 -> PlayErrorKind.BEHIND_LIVE
         errorCode == 2004 -> when (httpStatus) {
-            401, 403, 458 -> PlayErrorKind.REFUSED
+            401, 403, 407, 458 -> PlayErrorKind.REFUSED
             404, 410 -> PlayErrorKind.NOT_FOUND
             else -> PlayErrorKind.NETWORK
         }
@@ -139,23 +139,23 @@ object BufferPlanner {
     ): BufferParams {
         val raw = if (isLive) {
             when (preset) {
-                BufferPreset.LOW_LATENCY -> Raw(2_000, 12_000, 1_000, 1_500, if (lowRam) 12 else 24, 3_000)
-                BufferPreset.BALANCED -> Raw(5_000, 30_000, 2_000, 3_000, if (lowRam) 16 else 48, 6_000)
-                BufferPreset.STABLE -> Raw(15_000, 60_000, 4_000, 5_000, if (lowRam) 24 else 96, 12_000)
+                BufferPreset.LOW_LATENCY -> Raw(2_000, 12_000, 600, 1_500, if (lowRam) 12 else 24, 3_000)
+                BufferPreset.BALANCED -> Raw(5_000, 30_000, 1_200, 3_000, if (lowRam) 16 else 48, 6_000)
+                BufferPreset.STABLE -> Raw(15_000, 60_000, 3_000, 5_000, if (lowRam) 24 else 96, 12_000)
                 BufferPreset.CUSTOM -> Raw(custom.minSec * 1000, custom.maxSec * 1000, custom.startSec * 1000, custom.rebufferSec * 1000, custom.maxMb, 6_000)
                 BufferPreset.AUTO ->
-                    if (lowRam) Raw(3_000, 15_000, 1_000, 2_000, 16, 3_000)
-                    else Raw(5_000, 30_000, 1_500, 2_500, 48, 6_000)
+                    if (lowRam) Raw(3_000, 15_000, 500, 2_000, 16, 3_000)
+                    else Raw(5_000, 30_000, 800, 2_500, 48, 6_000)
             }
         } else {
-            // VOD & series: YouTube-style forward runway + back-buffer in RAM so scrubbing and
-            // replaying inside buffered segments is instant without re-downloading.
+            // VOD & series: instant YouTube-style start (250 ms) + generous forward runway
+            // and back-buffer so playback begins immediately and seeking stays smooth.
             when (preset) {
                 BufferPreset.LOW_LATENCY -> Raw(
                     min = if (lowRam) 5_000 else 8_000,
                     max = if (lowRam) 35_000 else 60_000,
-                    start = 500,
-                    rebuffer = 1_200,
+                    start = 250,
+                    rebuffer = 1_000,
                     mb = if (lowRam) 20 else 64,
                     liveOffset = 0L,
                     back = if (lowRam) 12_000 else 20_000,
@@ -163,8 +163,8 @@ object BufferPlanner {
                 BufferPreset.BALANCED -> Raw(
                     min = if (lowRam) 8_000 else 15_000,
                     max = if (lowRam) 50_000 else 120_000,
-                    start = 1_000,
-                    rebuffer = 2_000,
+                    start = 500,
+                    rebuffer = 1_500,
                     mb = if (lowRam) 28 else 96,
                     liveOffset = 0L,
                     back = if (lowRam) 15_000 else 30_000,
@@ -172,8 +172,8 @@ object BufferPlanner {
                 BufferPreset.STABLE -> Raw(
                     min = if (lowRam) 12_000 else 20_000,
                     max = if (lowRam) 75_000 else 180_000,
-                    start = 2_000,
-                    rebuffer = 3_000,
+                    start = 1_000,
+                    rebuffer = 2_500,
                     mb = if (lowRam) 32 else 128,
                     liveOffset = 0L,
                     back = if (lowRam) 20_000 else 45_000,
@@ -188,8 +188,8 @@ object BufferPlanner {
                     back = if (lowRam) 15_000 else 30_000,
                 )
                 BufferPreset.AUTO ->
-                    if (lowRam) Raw(6_000, 45_000, 500, 1_500, 24, 0L, 15_000)
-                    else Raw(10_000, 90_000, 750, 1_500, 80, 0L, 30_000)
+                    if (lowRam) Raw(6_000, 45_000, 250, 1_200, 24, 0L, 15_000)
+                    else Raw(10_000, 90_000, 250, 1_200, 80, 0L, 30_000)
             }
         }
         var clamp = ClampReason.NONE
