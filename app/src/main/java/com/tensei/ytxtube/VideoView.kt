@@ -95,6 +95,8 @@ import com.tensei.ytxtube.mirnahplayer.BufferPreset
 import com.tensei.ytxtube.mirnahplayer.DecoderMode
 import com.tensei.ytxtube.mirnahplayer.EngineChoice
 import com.tensei.ytxtube.mirnahplayer.EngineKind
+import com.tensei.ytxtube.mirnahplayer.LiveFormatKind
+import com.tensei.ytxtube.mirnahplayer.LiveStreamFormat
 import com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.luminance
@@ -1571,8 +1573,29 @@ private fun MirnahPlayerSettingsContent(state: PlayerState, onDismiss: () -> Uni
     val engineChoice = MirnahPlayerPrefs.engineChoice
     val decoderMode = MirnahPlayerPrefs.decoderMode
     val bufferPreset = MirnahPlayerPrefs.bufferPreset
+    val liveFormatPref = MirnahPlayerPrefs.liveStreamFormat
     val maxQuality = MirnahPlayerPrefs.maxQuality
     val st = state.mirnahSessionState
+
+    if (isLive) {
+        MirnahSettingChipSection(
+            icon = Icons.Rounded.LiveTv,
+            title = I18n.t("mirnah_live_format", "صيغة البث المباشر"),
+            subtitle = if (st.liveFormat == LiveFormatKind.HLS) "M3U8 (HLS)" else "TS (MPEG-TS)",
+        ) {
+            listOf(
+                LiveStreamFormat.AUTO to I18n.t("mirnah_live_format_auto", "تلقائي"),
+                LiveStreamFormat.TS to "TS",
+                LiveStreamFormat.HLS to "M3U8",
+            ).forEach { (fmt, label) ->
+                MirnahOptionChip(
+                    label = label,
+                    selected = liveFormatPref == fmt,
+                    modifier = Modifier.weight(1f),
+                ) { state.setMirnahLiveFormat(fmt) }
+            }
+        }
+    }
 
     MirnahSettingChipSection(
         icon = Icons.Rounded.Tune,

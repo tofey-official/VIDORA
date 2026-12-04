@@ -1242,6 +1242,13 @@ class PlayerState(private val scope: CoroutineScope) {
         mirnahSession?.setBufferPreset(preset)
     }
 
+    fun setMirnahLiveFormat(format: com.tensei.ytxtube.mirnahplayer.LiveStreamFormat) {
+        com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs.setLiveStreamFormat(format)
+        if (isMirnah && current?.isLive == true) {
+            mirnahSession?.setLiveFormat(format)
+        }
+    }
+
     fun setMirnahMaxQuality(enabled: Boolean) {
         com.tensei.ytxtube.mirnahplayer.MirnahPlayerPrefs.setMaxQuality(enabled)
         if (isMirnah) {

@@ -1428,6 +1428,8 @@ object I18n {
             "mirnah_buffer_low" to "سريع",
             "mirnah_buffer_balanced" to "متوازن",
             "mirnah_buffer_stable" to "ثبات عالٍ",
+            "mirnah_live_format" to "صيغة البث المباشر",
+            "mirnah_live_format_auto" to "تلقائي (ذكي)",
             "mirnah_max_quality" to "أقصى جودة للبث",
             "mirnah_reload" to "إعادة تحميل البث",
             "mirnah_iptv_live" to "بث تلفزيوني مباشر",

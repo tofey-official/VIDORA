@@ -236,17 +236,20 @@ object MirnahPlayerPrefs {
     private const val KEY_MAX_QUALITY = "max_quality"
     private const val KEY_TUNNELING = "tunneling"
     private const val KEY_AFR = "auto_frame_rate"
+    private const val KEY_LIVE_FORMAT = "live_stream_format"
 
     private var prefs: SharedPreferences? = null
 
     private var _engineChoice by mutableStateOf(EngineChoice.AUTO)
     private var _decoderMode by mutableStateOf(DecoderMode.AUTO)
     private var _bufferPreset by mutableStateOf(BufferPreset.AUTO)
+    private var _liveStreamFormat by mutableStateOf(LiveStreamFormat.AUTO)
     private var _maxQuality by mutableStateOf(false)
 
     val engineChoice: EngineChoice get() = _engineChoice
     val decoderMode: DecoderMode get() = _decoderMode
     val bufferPreset: BufferPreset get() = _bufferPreset
+    val liveStreamFormat: LiveStreamFormat get() = _liveStreamFormat
     val maxQuality: Boolean get() = _maxQuality
     var tunneling by mutableStateOf(false)
         private set
@@ -259,6 +262,7 @@ object MirnahPlayerPrefs {
         _engineChoice = p.getString(KEY_ENGINE, null)?.let { runCatching { EngineChoice.valueOf(it) }.getOrNull() } ?: EngineChoice.AUTO
         _decoderMode = p.getString(KEY_DECODER, null)?.let { runCatching { DecoderMode.valueOf(it) }.getOrNull() } ?: DecoderMode.AUTO
         _bufferPreset = p.getString(KEY_BUFFER, null)?.let { runCatching { BufferPreset.valueOf(it) }.getOrNull() } ?: BufferPreset.AUTO
+        _liveStreamFormat = p.getString(KEY_LIVE_FORMAT, null)?.let { runCatching { LiveStreamFormat.valueOf(it) }.getOrNull() } ?: LiveStreamFormat.AUTO
         _maxQuality = p.getBoolean(KEY_MAX_QUALITY, false)
         tunneling = p.getBoolean(KEY_TUNNELING, false)
         autoFrameRate = p.getBoolean(KEY_AFR, false)
@@ -277,6 +281,11 @@ object MirnahPlayerPrefs {
     fun setBufferPreset(preset: BufferPreset) {
         _bufferPreset = preset
         prefs?.edit()?.putString(KEY_BUFFER, preset.name)?.apply()
+    }
+
+    fun setLiveStreamFormat(format: LiveStreamFormat) {
+        _liveStreamFormat = format
+        prefs?.edit()?.putString(KEY_LIVE_FORMAT, format.name)?.apply()
     }
 
     fun setMaxQuality(enabled: Boolean) {
@@ -466,6 +475,8 @@ interface ChannelPlaybackMemory {
     fun remember(channelKey: String, combo: Combo?, preset: BufferPreset?)
     fun audioLang(channelKey: String): String? = null
     fun rememberAudioLang(channelKey: String, lang: String) {}
+    fun liveFormat(channelKey: String): LiveFormatKind? = null
+    fun rememberLiveFormat(channelKey: String, format: LiveFormatKind) {}
 }
 
 class PrefsChannelPlaybackMemory(ctx: Context) : ChannelPlaybackMemory {
@@ -475,10 +486,17 @@ class PrefsChannelPlaybackMemory(ctx: Context) : ChannelPlaybackMemory {
     override fun bufferPreset(channelKey: String) =
         sp.getString("b:$channelKey", null)?.let { runCatching { BufferPreset.valueOf(it) }.getOrNull() }
     override fun audioLang(channelKey: String) = sp.getString("a:$channelKey", null)
+    override fun liveFormat(channelKey: String) =
+        sp.getString("f:$channelKey", null)?.let { runCatching { LiveFormatKind.valueOf(it) }.getOrNull() }
 
     @Synchronized
     override fun rememberAudioLang(channelKey: String, lang: String) {
         sp.edit().putString("a:$channelKey", lang).putLong("t:$channelKey", System.currentTimeMillis()).apply()
+    }
+
+    @Synchronized
+    override fun rememberLiveFormat(channelKey: String, format: LiveFormatKind) {
+        sp.edit().putString("f:$channelKey", format.name).putLong("t:$channelKey", System.currentTimeMillis()).apply()
     }
 
     @Synchronized
@@ -491,7 +509,7 @@ class PrefsChannelPlaybackMemory(ctx: Context) : ChannelPlaybackMemory {
         if (stamps.size >= MAX) {
             stamps.entries.sortedBy { it.value }.take(stamps.size - MAX + 1).forEach { (k, _) ->
                 val id = k.removePrefix("t:")
-                e.remove("t:$id").remove("c:$id").remove("b:$id").remove("a:$id")
+                e.remove("t:$id").remove("c:$id").remove("b:$id").remove("a:$id").remove("f:$id")
             }
         }
         e.apply()

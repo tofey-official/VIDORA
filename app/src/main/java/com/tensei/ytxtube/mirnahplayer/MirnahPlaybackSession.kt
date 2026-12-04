@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
 
 enum class Phase { LOADING, PLAYING, ENDED, ERROR }
 
-enum class Notice { USING_EXO, USING_VLC, USING_SOFTWARE, RETRYING }
+enum class Notice { USING_EXO, USING_VLC, USING_SOFTWARE, USING_HLS, USING_TS, RETRYING }
 
 data class SessionState(
     val phase: Phase = Phase.LOADING,
@@ -32,6 +32,7 @@ data class SessionState(
     val errorHttp: Int? = null,
     val combo: Combo = Combo(EngineKind.EXO, DecoderMode.AUTO),
     val bufferPreset: BufferPreset = BufferPreset.AUTO,
+    val liveFormat: LiveFormatKind = LiveFormatKind.TS,
     val hasPicture: Boolean = false,
     val hdr: String? = null,
     val buffering: Boolean = false,
@@ -72,6 +73,8 @@ object MirnahErrorText {
         Notice.USING_EXO -> "تم التبديل إلى محرك ExoPlayer"
         Notice.USING_VLC -> "تم التبديل إلى محرك LibVLC للتوافق"
         Notice.USING_SOFTWARE -> "تم التبديل إلى فك التشفير البرمجي (FFmpeg)"
+        Notice.USING_HLS -> "تم التبديل تلقائياً إلى بث M3U8 (HLS) لتقليل التقطيع"
+        Notice.USING_TS -> "تم التبديل تلقائياً إلى بث MPEG-TS لتقليل التقطيع"
         Notice.RETRYING -> "جاري إعادة الاتصال بالبث…"
     }
 }
@@ -107,6 +110,9 @@ class MirnahPlaybackSession(
     private var sameRetries = 0
     private var combo = Combo(EngineKind.EXO, DecoderMode.AUTO)
     private var presetOverride: BufferPreset? = null
+    private var liveKind = LiveFormatKind.TS
+    private var triedLiveKinds = mutableSetOf<LiveFormatKind>()
+    private val liveStutter = LiveStutterDetector()
 
     private var eventsJob: Job? = null
     private var watchdog: Job? = null
@@ -173,6 +179,82 @@ class MirnahPlaybackSession(
         return BufferPlanner.resolve(preset, CustomBuffer(), s.heapClassMb, s.lowRam, isLive = isLive)
     }
 
+    private fun effectiveUrl(): String =
+        if (isLive) LiveUrlPolicy.rewriteLiveUrl(url, liveKind) else url
+
+    private fun initialLiveKind(rawUrl: String): LiveFormatKind {
+        if (!isLive) return LiveFormatKind.TS
+        return when (MirnahPlayerPrefs.liveStreamFormat) {
+            LiveStreamFormat.TS -> LiveFormatKind.TS
+            LiveStreamFormat.HLS -> LiveFormatKind.HLS
+            LiveStreamFormat.AUTO -> channelKey?.let { memory.liveFormat(it) } ?: LiveUrlPolicy.formatOf(rawUrl)
+        }
+    }
+
+    private fun alternateLiveKind(): LiveFormatKind =
+        if (liveKind == LiveFormatKind.TS) LiveFormatKind.HLS else LiveFormatKind.TS
+
+    private fun canAutoSwitchLiveFormat(): Boolean {
+        val alt = alternateLiveKind()
+        return isLive &&
+            MirnahPlayerPrefs.liveStreamFormat == LiveStreamFormat.AUTO &&
+            alt !in triedLiveKinds &&
+            LiveUrlPolicy.rewriteLiveUrl(url, alt) != effectiveUrl()
+    }
+
+    private fun switchLiveFormat(target: LiveFormatKind, automatic: Boolean, forceRelaunch: Boolean = false) {
+        if (!isLive) return
+        liveKind = target
+        triedLiveKinds += target
+        liveStutter.noteSwitched()
+        sameRetries = 0
+        recovery.reset()
+        if (automatic) {
+            _notices.tryEmit(if (target == LiveFormatKind.HLS) Notice.USING_HLS else Notice.USING_TS)
+        }
+        val e = engine
+        val curUrl = effectiveUrl()
+        if (!forceRelaunch && e != null && e.reusable && _state.value.phase != Phase.ERROR) {
+            watchdog?.cancel()
+            blackJob?.cancel()
+            rememberJob?.cancel()
+            stallJob?.cancel()
+            bufferingWatchJob?.cancel()
+            frozenJob?.cancel()
+            startupJob?.cancel()
+            reconnectJob?.cancel()
+            errorJob?.cancel()
+            firstFrame = false
+            launchedAtNs = System.nanoTime()
+            _state.value = _state.value.copy(
+                phase = Phase.LOADING,
+                error = null,
+                errorHttp = null,
+                buffering = false,
+                liveFormat = liveKind,
+            )
+            armSurfaceWatch(e)
+            e.load(curUrl, 0L)
+            armStartup(e)
+        } else {
+            launch(combo)
+        }
+    }
+
+    private fun tryAutoSwitchLiveFormat(reason: String, forceRelaunch: Boolean = false): Boolean {
+        if (!canAutoSwitchLiveFormat()) return false
+        val alt = alternateLiveKind()
+        Log.i(TAG, "$reason on $liveKind -> auto-switching to $alt")
+        switchLiveFormat(alt, automatic = true, forceRelaunch = forceRelaunch)
+        return true
+    }
+
+    private fun maybeAutoSwitchOnStutter(): Boolean {
+        if (!canAutoSwitchLiveFormat()) return false
+        if (!liveStutter.recordStutter()) return false
+        return tryAutoSwitchLiveFormat("live stutter threshold reached")
+    }
+
     fun attachToHost(host: FrameLayout) {
         if (container.parent === host) return
         val old = container.parent as? ViewGroup
@@ -220,6 +302,9 @@ class MirnahPlaybackSession(
         lastHttp = null
         playedSinceMs = 0L
         uaAttempt = 0
+        liveKind = initialLiveKind(url)
+        triedLiveKinds = mutableSetOf(liveKind)
+        liveStutter.resetAll()
         recovery.reset()
         everPlayed = false
         cancelWatchers()
@@ -252,10 +337,11 @@ class MirnahPlaybackSession(
                 phase = Phase.LOADING,
                 combo = combo,
                 bufferPreset = presetOverride ?: s.bufferPreset,
+                liveFormat = liveKind,
                 videoAspect = _state.value.videoAspect,
             )
             armSurfaceWatch(e)
-            e.load(url, 0L)
+            e.load(effectiveUrl(), 0L)
             armStartup(e)
         } else {
             combo = next
@@ -276,6 +362,9 @@ class MirnahPlaybackSession(
         tried = mutableSetOf()
         sameRetries = 0
         uaAttempt = 0
+        liveKind = initialLiveKind(url)
+        triedLiveKinds = mutableSetOf(liveKind)
+        liveStutter.resetAll()
         recovery.reset()
         everPlayed = false
         launch(combo)
@@ -317,10 +406,33 @@ class MirnahPlaybackSession(
         launch(combo)
     }
 
+    fun setLiveFormat(format: LiveStreamFormat) {
+        val target = when (format) {
+            LiveStreamFormat.TS -> LiveFormatKind.TS
+            LiveStreamFormat.HLS -> LiveFormatKind.HLS
+            LiveStreamFormat.AUTO -> channelKey?.let { memory.liveFormat(it) } ?: LiveUrlPolicy.formatOf(url)
+        }
+        if (format != LiveStreamFormat.AUTO) {
+            channelKey?.let { memory.rememberLiveFormat(it, target) }
+        }
+        if (!isLive) {
+            _state.value = _state.value.copy(liveFormat = target)
+            return
+        }
+        triedLiveKinds = mutableSetOf(target)
+        liveStutter.resetAll()
+        if (target != liveKind) {
+            switchLiveFormat(target, automatic = false)
+        } else {
+            _state.value = _state.value.copy(liveFormat = target)
+            if (_state.value.phase == Phase.ERROR) retry()
+        }
+    }
+
     fun play() {
         val st = _state.value
         if (st.phase == Phase.ENDED && !isLive && url.isNotBlank()) {
-            engine?.load(url, 0L)
+            engine?.load(effectiveUrl(), 0L)
             return
         }
         engine?.play()
@@ -396,6 +508,7 @@ class MirnahPlaybackSession(
             phase = Phase.LOADING,
             combo = c,
             bufferPreset = presetOverride ?: s.bufferPreset,
+            liveFormat = liveKind,
             videoAspect = _state.value.videoAspect,
         )
 
@@ -452,7 +565,7 @@ class MirnahPlaybackSession(
         e.limitQuality(s.maxVideoHeight, if (s.maxQuality) null else PlaybackAdapter.scaleBitrate(s.maxVideoBitrateBps, adapter.level))
 
         eventsJob = scope.launch { e.events.collect { onEvent(it, e) } }
-        e.load(url, resumeMs)
+        e.load(effectiveUrl(), resumeMs)
         armStartup(e)
     }
 
@@ -505,6 +618,7 @@ class MirnahPlaybackSession(
     private fun onEvent(ev: EngineEvent, e: PlayerEngine) {
         when (ev) {
             EngineEvent.Buffering -> if (firstFrame) {
+                if (isLive && maybeAutoSwitchOnStutter()) return
                 if (!_state.value.buffering) {
                     _state.value = _state.value.copy(buffering = true)
                 }
@@ -542,15 +656,24 @@ class MirnahPlaybackSession(
                     phase = Phase.PLAYING,
                     error = null,
                     errorHttp = null,
+                    liveFormat = liveKind,
                     hasPicture = true,
                     buffering = false,
                 )
                 armBlackPictureCheck(e)
                 rememberJob?.cancel()
+                val settledCombo = combo
+                val settledKind = liveKind
                 rememberJob = scope.launch {
                     delay(5_000)
                     if ((tried.size > 1 || manualSwitch) && !vlcBySession) {
-                        channelKey?.let { memory.remember(it, combo, null) }
+                        channelKey?.let { memory.remember(it, settledCombo, null) }
+                    }
+                    if (isLive && triedLiveKinds.size > 1) {
+                        delay(5_000)
+                        if (engine === e && firstFrame && !_state.value.buffering && liveKind == settledKind) {
+                            channelKey?.let { memory.rememberLiveFormat(it, settledKind) }
+                        }
                     }
                 }
                 sameRetries = 0
@@ -649,6 +772,7 @@ class MirnahPlaybackSession(
                     stallJob?.cancel()
                     if (st.buffering) _state.value = st.copy(buffering = false)
                 } else if (!st.buffering && st.phase == Phase.PLAYING) {
+                    if (isLive && maybeAutoSwitchOnStutter()) return@launch
                     _state.value = st.copy(buffering = true)
                     armStall()
                 }
@@ -748,8 +872,9 @@ class MirnahPlaybackSession(
                 launch(combo)
                 return@launch
             }
+            val skipRetryForFormatSwitch = k == PlayErrorKind.BEHIND_LIVE && canAutoSwitchLiveFormat()
             val maxRetries = if (isLive) 1 else 2
-            if (PlaybackPlanner.shouldRetrySame(k) && sameRetries < maxRetries) {
+            if (!skipRetryForFormatSwitch && PlaybackPlanner.shouldRetrySame(k) && sameRetries < maxRetries) {
                 sameRetries++
                 _notices.tryEmit(Notice.RETRYING)
                 releaseEngine()
@@ -757,6 +882,7 @@ class MirnahPlaybackSession(
                 launch(combo)
                 return@launch
             }
+            if (tryAutoSwitchLiveFormat("live error ($k)", forceRelaunch = true)) return@launch
             val next = fallbackAfter(k)
             if (next != null) {
                 _notices.tryEmit(
@@ -785,11 +911,13 @@ class MirnahPlaybackSession(
         val vlcAllowed = currentSettings().engine != EngineChoice.EXO
         val wait = when (val d = recovery.onFailure(now, combo.engine, cause, vlcAllowed)) {
             LiveRecoveryPolicy.Decision.GiveUp -> {
+                if (tryAutoSwitchLiveFormat("live recovery exhausted")) return
                 releaseEngine()
                 _state.value = _state.value.copy(phase = Phase.ERROR, error = PlayErrorKind.NETWORK, errorHttp = lastHttp, buffering = false)
                 return
             }
             LiveRecoveryPolicy.Decision.SwitchToVlc -> {
+                if (tryAutoSwitchLiveFormat("live recovery before VLC")) return
                 channelKey?.let { liveEngineMemo.preferVlc(it) }
                 _notices.tryEmit(Notice.USING_VLC)
                 vlcBySession = true
@@ -811,7 +939,7 @@ class MirnahPlaybackSession(
             blackJob?.cancel()
             val e = engine
             if (e != null && e.reusable) {
-                e.load(url, 0L)
+                e.load(effectiveUrl(), 0L)
                 armStartup(e)
             } else {
                 launch(combo)

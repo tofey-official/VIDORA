@@ -8,6 +8,8 @@ import java.util.Locale
 enum class EngineKind { EXO, VLC }
 enum class EngineChoice { AUTO, EXO, VLC }
 enum class DecoderMode { AUTO, HARDWARE, SOFTWARE }
+enum class LiveStreamFormat { AUTO, TS, HLS }
+enum class LiveFormatKind { TS, HLS }
 enum class AspectMode { FIT, FILL, ZOOM, R16_9, R4_3 }
 
 enum class PlayErrorKind {

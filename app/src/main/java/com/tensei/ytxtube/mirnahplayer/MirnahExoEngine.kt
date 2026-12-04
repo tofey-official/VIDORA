@@ -122,13 +122,7 @@ class MirnahExoEngine(
                 val keepPlaying = player.playWhenReady
                 val at = if (config.isLive) lastStartMs else maxOf(lastStartMs, player.currentPosition)
                 Log.i(TAG, "unknown container: retrying as HLS")
-                openItem(
-                    MediaItem.Builder().setUri(u).setMimeType(MimeTypes.APPLICATION_M3U8).apply {
-                        if (config.isLive) setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(config.buffer.liveOffsetMs).build())
-                    }.build(),
-                    at,
-                    keepPlaying,
-                )
+                openItem(buildMediaItem(u, forceHls = true), at, keepPlaying)
                 return
             }
             Log.e(TAG, "exo error code=${error.errorCodeName} http=${status ?: "-"} cause=${error.cause?.javaClass?.simpleName ?: "-"}")
@@ -430,21 +424,27 @@ class MirnahExoEngine(
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, config.textOff)
                 .build()
         }
-        val item = MediaItem.Builder().setUri(url).apply {
-            if (config.isLive) {
-                setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(config.buffer.liveOffsetMs).build())
-            }
-        }.build()
         lastUrl = url
         lastStartMs = startPositionMs
         hlsRetried = false
-        openItem(item, startPositionMs)
+        openItem(buildMediaItem(url), startPositionMs)
+    }
+
+    private fun buildMediaItem(url: String, forceHls: Boolean = false): MediaItem {
+        val isHls = forceHls || LiveUrlPolicy.isHlsUrl(url)
+        return MediaItem.Builder().setUri(url).apply {
+            if (isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
+            // Keep HLS live-edge control with the playlist tracker; tight TS offsets cause BehindLiveWindow errors on HLS.
+            if (config.isLive && !isHls) {
+                setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(config.buffer.liveOffsetMs).build())
+            }
+        }.build()
     }
 
     private fun openItem(item: MediaItem, startPositionMs: Long, play: Boolean = true) {
         player.setMediaItem(item)
         player.prepare()
-        if (startPositionMs > 5_000) player.seekTo(startPositionMs)
+        if (!config.isLive && startPositionMs > 5_000) player.seekTo(startPositionMs)
         if (play) player.play() else player.pause()
     }
 

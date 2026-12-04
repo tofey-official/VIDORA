@@ -273,7 +273,7 @@ class XtreamClient(
         return builder.build().toString()
     }
 
-    /** Live channels on this server are MPEG-TS (m3u8 is rejected with 403). */
+    /** Live channels support both MPEG-TS (.ts) and HLS (.m3u8). */
     fun liveUrl(streamId: String, extension: String = "ts"): String =
         "$base/live/$username/$password/$streamId.$extension"
 

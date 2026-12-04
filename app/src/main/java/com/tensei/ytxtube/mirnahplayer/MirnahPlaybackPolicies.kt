@@ -591,3 +591,79 @@ object SurfaceWatch {
     fun shouldReattach(sameHost: Boolean, surfaceShown: Boolean, hasVideo: Boolean, playing: Boolean, firstFrame: Boolean): Boolean =
         sameHost && surfaceShown && hasVideo && playing && !firstFrame
 }
+
+/**
+ * Rewrites Xtream live stream URLs between MPEG-TS (.ts) and HLS (.m3u8) cleanly,
+ * preserving query parameters/fragments while leaving non-Xtream extensionless URLs intact.
+ */
+object LiveUrlPolicy {
+    fun isHlsUrl(url: String): Boolean {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return path.endsWith(".m3u8") || path.endsWith(".m3u") || path.contains("/hls/")
+    }
+
+    fun formatOf(url: String): LiveFormatKind =
+        if (isHlsUrl(url)) LiveFormatKind.HLS else LiveFormatKind.TS
+
+    fun rewriteLiveUrl(url: String, target: LiveFormatKind): String {
+        val qIdx = url.indexOfAny(charArrayOf('?', '#'))
+        val base = if (qIdx >= 0) url.substring(0, qIdx) else url
+        val suffix = if (qIdx >= 0) url.substring(qIdx) else ""
+        val ext = if (target == LiveFormatKind.HLS) ".m3u8" else ".ts"
+        val low = base.lowercase()
+        val rewritten = when {
+            low.endsWith(".m3u8") -> base.dropLast(5) + ext
+            low.endsWith(".m3u") -> base.dropLast(4) + ext
+            low.endsWith(".ts") -> base.dropLast(3) + ext
+            else -> base
+        }
+        return rewritten + suffix
+    }
+}
+
+/**
+ * Detects frequent live rebuffer stutters in a sliding window so AUTO stream-format mode
+ * can seamlessly fall back between TS and HLS without ping-ponging.
+ */
+class LiveStutterDetector(
+    private val threshold: Int = 3,
+    private val windowMs: Long = 45_000L,
+    private val minGapMs: Long = 3_000L,
+    private val cooldownMs: Long = 60_000L,
+) {
+    private val events = ArrayDeque<Long>()
+    private var lastEventMs: Long = 0L
+    private var lastSwitchMs: Long = 0L
+
+    @Synchronized
+    fun recordStutter(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (lastSwitchMs > 0L && nowMs - lastSwitchMs < cooldownMs) return false
+        if (lastEventMs > 0L && nowMs - lastEventMs < minGapMs) return false
+        lastEventMs = nowMs
+        while (events.isNotEmpty() && nowMs - events.first() > windowMs) {
+            events.removeFirst()
+        }
+        events.addLast(nowMs)
+        return events.size >= threshold
+    }
+
+    @Synchronized
+    fun noteSwitched(nowMs: Long = System.currentTimeMillis()) {
+        lastSwitchMs = nowMs
+        lastEventMs = 0L
+        events.clear()
+    }
+
+    @Synchronized
+    fun resetEvents() {
+        lastEventMs = 0L
+        events.clear()
+    }
+
+    @Synchronized
+    fun resetAll() {
+        lastEventMs = 0L
+        lastSwitchMs = 0L
+        events.clear()
+    }
+}

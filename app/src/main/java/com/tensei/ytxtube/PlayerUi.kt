@@ -2039,9 +2039,13 @@ private fun VideoDetailsBlock(
                 item.id.startsWith("mirnah_ep_") -> I18n.t("mirnah_series", "مسلسل / حلقة")
                 else -> I18n.t("mirnah_vod", "فيلم / حسب الطلب")
             }
+            val liveFmtTag = if (item.isLive) {
+                if (st.liveFormat == com.tensei.ytxtube.mirnahplayer.LiveFormatKind.HLS) "M3U8" else "TS"
+            } else null
             val meta = listOfNotNull(
                 kindLabel,
                 st.combo.engine.name,
+                liveFmtTag,
                 mStats?.resolution,
                 st.hdr,
             ).joinToString(" · ")
