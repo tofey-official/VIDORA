@@ -22,12 +22,22 @@ data class MirnahLiveContext(
 
 /**
  * Series episode list context passed when playing an episode so autoplay / next
- * advances smoothly to the following episode.
+ * advances smoothly to the following episode and the player can list all episodes.
  */
 data class MirnahSeriesContext(
     val xt: XtreamClient,
     val series: XtSeries,
     val episodes: List<XtEpisode>,
+)
+
+/**
+ * Movie catalog context passed when playing a VOD movie so the player can display
+ * random movie suggestions below the video and open them directly.
+ */
+data class MirnahVodContext(
+    val xt: XtreamClient,
+    val movies: List<XtMovie>,
+    val categoryNames: Map<String, String> = emptyMap(),
 )
 
 /**

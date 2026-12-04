@@ -127,6 +127,7 @@ fun MirnahScreen(
     onPlay: (VideoItem) -> Unit = {},
     onPlayLive: (XtLive, MirnahLiveContext) -> Unit = { ch, ctx -> onPlay(ch.videoItem(ctx.xt)) },
     onPlayEpisode: (XtEpisode, MirnahSeriesContext) -> Unit = { ep, ctx -> onPlay(ep.videoItem(ctx.xt, ctx.series)) },
+    onPlayMovie: (XtMovie, MirnahVodContext) -> Unit = { mv, ctx -> onPlay(mv.videoItem(ctx.xt, ctx.categoryNames[mv.categoryId])) },
     onLogoutMirnah: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -160,6 +161,7 @@ fun MirnahScreen(
                         onPlay = onPlay,
                         onPlayLive = onPlayLive,
                         onPlayEpisode = onPlayEpisode,
+                        onPlayMovie = onPlayMovie,
                         onSessionUpdated = { session = it },
                         onLogout = {
                             onLogoutMirnah()
@@ -510,6 +512,7 @@ private fun MirnahContent(
     onPlay: (VideoItem) -> Unit,
     onPlayLive: (XtLive, MirnahLiveContext) -> Unit,
     onPlayEpisode: (XtEpisode, MirnahSeriesContext) -> Unit,
+    onPlayMovie: (XtMovie, MirnahVodContext) -> Unit,
     onSessionUpdated: (MirnahSession) -> Unit,
     onLogout: () -> Unit,
 ) {
@@ -625,6 +628,14 @@ private fun MirnahContent(
     val vodCatNames = remember(state) { ready?.vodCats?.associate { it.id to it.name } ?: emptyMap() }
     val serCatNames = remember(state) { ready?.serCats?.associate { it.id to it.name } ?: emptyMap() }
     val liveCatNames = remember(state) { ready?.liveCats?.associate { it.id to it.name } ?: emptyMap() }
+    val playMovie: (XtMovie) -> Unit = { movie ->
+        val r = ready
+        if (r != null) {
+            onPlayMovie(movie, MirnahVodContext(xt, r.allMovies, vodCatNames))
+        } else {
+            playXt(movie.videoItem(xt))
+        }
+    }
     val allLiveChannels = remember(state) {
         val r = ready ?: return@remember emptyList<XtLive>()
         val ordered = r.liveCats.flatMap { r.live[it.id].orEmpty() }
@@ -767,7 +778,7 @@ private fun MirnahContent(
                         },
                         onOpenMovie = { mv ->
                             MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.VOD, mv.id)
-                            playXt(mv.videoItem(xt))
+                            playMovie(mv)
                         },
                         onOpenSeries = { ser ->
                             selectedTab = 0
@@ -902,7 +913,7 @@ private fun MirnahContent(
                                         modifier = Modifier.animateItem(),
                                         onClick = {
                                             MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.VOD, movie.id)
-                                            playXt(movie.videoItem(xt))
+                                            playMovie(movie)
                                         },
                                     )
                                 }
@@ -951,7 +962,7 @@ private fun MirnahContent(
                                 modifier = Modifier.animateItem(),
                                 onClick = {
                                     MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.VOD, movie.id)
-                                    playXt(movie.videoItem(xt))
+                                    playMovie(movie)
                                 },
                             )
                         }
@@ -2131,10 +2142,10 @@ private fun friendlyXtreamError(t: Throwable): String {
     }
 }
 
-internal fun XtMovie.videoItem(xt: XtreamClient): VideoItem = VideoItem(
+internal fun XtMovie.videoItem(xt: XtreamClient, categoryName: String? = null): VideoItem = VideoItem(
     id = "mirnah_vod_$id",
     title = name,
-    channel = "مرناة IPTV",
+    channel = categoryName?.ifBlank { null } ?: "مرناة IPTV",
     channelUrl = null,
     thumbnail = icon,
     avatar = null,

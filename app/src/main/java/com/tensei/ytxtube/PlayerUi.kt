@@ -67,6 +67,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -102,6 +103,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.StarRate
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.Translate
@@ -370,16 +372,20 @@ fun PlayerScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = bottom + 32.dp),
                     ) {
-                        item(key = "wideMoreTitle") { SectionTitle("More videos") }
-                        val related = details?.related.orEmpty()
-                        if (related.isNotEmpty()) {
-                            items(related, key = { "wide-rel-" + it.id }) { video ->
-                                Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
-                            }
-                        } else if (state.loading) {
-                            item(key = "wideLoading") {
-                                Box(Modifier.fillMaxWidth().padding(top = 40.dp), Alignment.Center) {
-                                    CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                        if (state.isMirnah) {
+                            mirnahRelatedSection(state, horizontalPad = 14.dp, keyPrefix = "wide-")
+                        } else {
+                            item(key = "wideMoreTitle") { SectionTitle("More videos") }
+                            val related = details?.related.orEmpty()
+                            if (related.isNotEmpty()) {
+                                items(related, key = { "wide-rel-" + it.id }) { video ->
+                                    Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
+                                }
+                            } else if (state.loading) {
+                                item(key = "wideLoading") {
+                                    Box(Modifier.fillMaxWidth().padding(top = 40.dp), Alignment.Center) {
+                                        CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                                    }
                                 }
                             }
                         }
@@ -417,16 +423,20 @@ fun PlayerScreen(
                 contentPadding = PaddingValues(bottom = bottom + 32.dp),
             ) {
                 item(key = "info") { VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream) }
-                val related = details?.related.orEmpty()
-                if (related.isNotEmpty()) {
-                    item(key = "moreTitle") { SectionTitle("More videos") }
-                    items(related, key = { "rel-" + it.id }) { video ->
-                        Box(Modifier.padding(horizontal = 20.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
-                    }
-                } else if (state.loading) {
-                    item(key = "loading") {
-                        Box(Modifier.fillMaxWidth().padding(top = 40.dp), Alignment.Center) {
-                            CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                if (state.isMirnah) {
+                    mirnahRelatedSection(state, horizontalPad = 20.dp, keyPrefix = "")
+                } else {
+                    val related = details?.related.orEmpty()
+                    if (related.isNotEmpty()) {
+                        item(key = "moreTitle") { SectionTitle("More videos") }
+                        items(related, key = { "rel-" + it.id }) { video ->
+                            Box(Modifier.padding(horizontal = 20.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
+                        }
+                    } else if (state.loading) {
+                        item(key = "loading") {
+                            Box(Modifier.fillMaxWidth().padding(top = 40.dp), Alignment.Center) {
+                                CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                            }
                         }
                     }
                 }
@@ -2230,6 +2240,263 @@ private fun MirnahEpgCard(now: XtEpgItem?, next: XtEpgItem?) {
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private val MirnahRelatedGradients = listOf(
+    listOf(Color(0xFF3A1C71), Color(0xFFD76D77)),
+    listOf(Color(0xFF0F2027), Color(0xFF2C5364)),
+    listOf(Color(0xFF42275A), Color(0xFF734B6D)),
+    listOf(Color(0xFF141E30), Color(0xFF243B55)),
+    listOf(Color(0xFF4B1248), Color(0xFFF0C27B)),
+    listOf(Color(0xFF1F4037), Color(0xFF99F2C8)),
+)
+
+/**
+ * Populates the YouTube-style below-player list for Mirnah items:
+ * random suggested movies for VOD, or the series episode list for series playback.
+ */
+private fun LazyListScope.mirnahRelatedSection(
+    state: PlayerState,
+    horizontalPad: Dp,
+    keyPrefix: String,
+) {
+    val item = state.current ?: return
+    when {
+        item.id.startsWith("mirnah_vod_") && state.mirnahSuggestedMovies.isNotEmpty() -> {
+            val ctx = state.mirnahVodContext ?: return
+            item(key = "${keyPrefix}mirnahVodHeader") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = horizontalPad, end = horizontalPad, top = 22.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = I18n.t("mirnah_more_movies", "أفلام عشوائية"),
+                        modifier = Modifier.weight(1f),
+                        fontFamily = RoundedHeavy,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 21.sp,
+                        letterSpacing = (-0.6).sp,
+                    )
+                    val c = MaterialTheme.colorScheme
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(c.surfaceContainerHigh)
+                            .pressable(pressedScale = 0.94f) { state.reshuffleMirnahMovies() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = I18n.t("mirnah_reshuffle", "تبديل"),
+                            tint = c.onSurface,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = I18n.t("mirnah_reshuffle", "تبديل"),
+                            color = c.onSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            itemsIndexed(
+                state.mirnahSuggestedMovies,
+                key = { idx, movie -> "${keyPrefix}mv-${idx}-${movie.id}" },
+            ) { _, movie ->
+                val catName = ctx.categoryNames[movie.categoryId]
+                val ratingText = movie.rating?.takeIf { it.isNotBlank() && it != "0" && it != "0.0" }
+                val sub = listOfNotNull(catName, ratingText?.let { "★ $it" })
+                    .joinToString(" · ")
+                    .ifBlank { I18n.t("mirnah_vod", "فيلم / حسب الطلب") }
+                Box(Modifier.padding(horizontal = horizontalPad, vertical = 2.dp)) {
+                    MirnahRelatedMediaRow(
+                        title = movie.name,
+                        subtitle = sub,
+                        thumbUrl = movie.icon,
+                        fallbackLabel = movie.name.trim().firstOrNull()?.toString() ?: "ف",
+                        seed = movie.id,
+                        resumeKey = "mirnah_vod_${movie.id}",
+                        badgeText = ratingText,
+                        showBadgeStar = ratingText != null,
+                        highlighted = false,
+                        showPlayArrow = false,
+                        onClick = { state.openMirnahMovie(movie, ctx, expand = state.expanded) },
+                    )
+                }
+            }
+        }
+        item.id.startsWith("mirnah_ep_") && state.mirnahSeriesContext != null -> {
+            val ctx = state.mirnahSeriesContext ?: return
+            val episodes = ctx.episodes
+            if (episodes.isEmpty()) return
+            val currentEpId = item.id.removePrefix("mirnah_ep_")
+            item(key = "${keyPrefix}mirnahEpHeader") {
+                Text(
+                    text = "${I18n.t("mirnah_episodes", "حلقات المسلسل")} (${episodes.size})",
+                    modifier = Modifier.padding(start = horizontalPad, end = horizontalPad, top = 22.dp, bottom = 10.dp),
+                    fontFamily = RoundedHeavy,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 21.sp,
+                    letterSpacing = (-0.6).sp,
+                )
+            }
+            itemsIndexed(
+                episodes,
+                key = { idx, ep -> "${keyPrefix}ep-${idx}-${ep.id}" },
+            ) { _, ep ->
+                val isCurrent = ep.id == currentEpId
+                val epTitle = ep.title.ifBlank { "الحلقة ${ep.number}" }
+                val seasonEp = buildString {
+                    if (ep.season > 0) append("موسم ${ep.season} · ")
+                    append("الحلقة ${ep.number}")
+                }
+                val sub = if (isCurrent) {
+                    "${I18n.t("mirnah_watching_now", "تُعرض الآن")} · $seasonEp"
+                } else {
+                    seasonEp
+                }
+                val durationLabel = ep.durationSecs?.takeIf { it > 0L }?.let { formatDuration(it * 1000L) }
+                Box(Modifier.padding(horizontal = horizontalPad, vertical = 2.dp)) {
+                    MirnahRelatedMediaRow(
+                        title = epTitle,
+                        subtitle = sub,
+                        thumbUrl = ep.image ?: ctx.series.cover,
+                        fallbackLabel = if (ep.number > 0) "${ep.number}" else "▶",
+                        seed = ep.id,
+                        resumeKey = "mirnah_ep_${ep.id}",
+                        badgeText = durationLabel,
+                        showBadgeStar = false,
+                        highlighted = isCurrent,
+                        showPlayArrow = true,
+                        onClick = { state.openMirnahEpisode(ep, ctx, expand = state.expanded) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MirnahRelatedMediaRow(
+    title: String,
+    subtitle: String,
+    thumbUrl: String?,
+    fallbackLabel: String,
+    seed: String,
+    resumeKey: String,
+    badgeText: String?,
+    showBadgeStar: Boolean,
+    highlighted: Boolean,
+    showPlayArrow: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val colors = MirnahRelatedGradients[(seed.hashCode() and 0x7FFFFFFF) % MirnahRelatedGradients.size]
+    val containerMod = if (highlighted) {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.primaryContainer.copy(alpha = 0.28f))
+            .border(1.dp, c.primary.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .pressable(pressedScale = 0.98f, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .pressable(pressedScale = 0.97f, onClick = onClick)
+            .padding(vertical = 6.dp)
+    }
+    Row(
+        modifier = containerMod,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(140.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Brush.linearGradient(colors)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = fallbackLabel,
+                color = Color.White.copy(alpha = 0.92f),
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 20.sp,
+            )
+            if (!thumbUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = thumbUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (!badgeText.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.82f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showBadgeStar) {
+                        Icon(
+                            imageVector = Icons.Rounded.StarRate,
+                            contentDescription = null,
+                            tint = Color(0xFFFFD54F),
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Spacer(Modifier.width(2.dp))
+                    }
+                    Text(
+                        text = badgeText,
+                        color = Color.White,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            ResumeBar(resumeKey, Modifier.align(Alignment.BottomStart))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = c.onSurface,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                color = if (highlighted) c.primary else c.onSurfaceVariant,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (showPlayArrow) {
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = if (highlighted) c.primary else c.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
             )
         }
     }

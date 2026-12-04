@@ -169,12 +169,8 @@ class MirnahPlaybackSession(
         PlaybackResolver.resolve(deviceProfile.auto.value, deviceProfile.heapClassMb, adapter.level)
 
     private fun bufferFor(s: ResolvedPlayback): BufferParams {
-        val preset = presetOverride
-        return if (preset != null) {
-            BufferPlanner.resolve(preset, CustomBuffer(), s.heapClassMb, s.lowRam)
-        } else {
-            s.buffer
-        }
+        val preset = presetOverride ?: s.bufferPreset
+        return BufferPlanner.resolve(preset, CustomBuffer(), s.heapClassMb, s.lowRam, isLive = isLive)
     }
 
     fun attachToHost(host: FrameLayout) {

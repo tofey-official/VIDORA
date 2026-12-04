@@ -118,24 +118,78 @@ data class BufferParams(
     val maxBytes: Int,
     val liveOffsetMs: Long,
     val clamp: ClampReason = ClampReason.NONE,
+    val backBufferMs: Int = 0,
 ) {
-    val vlcNetworkCachingMs: Int get() = maxOf(startMs, minMs.coerceAtMost(maxMs))
+    val vlcNetworkCachingMs: Int get() = maxOf(startMs, minMs.coerceAtMost(maxMs).coerceAtMost(8_000))
     val vlcLiveCachingMs: Int get() = startMs.coerceAtLeast(300)
-    val vlcFileCachingMs: Int get() = maxOf(startMs, minMs)
+    val vlcFileCachingMs: Int get() = maxOf(startMs, minMs.coerceAtMost(8_000))
 }
 
 object BufferPlanner {
     private const val WORST_BYTES_PER_SEC = 1_500_000
+    private const val VOD_TYPICAL_BYTES_PER_SEC = 500_000
 
-    fun resolve(preset: BufferPreset, custom: CustomBuffer, heapClassMb: Int, lowRam: Boolean): BufferParams {
-        val raw = when (preset) {
-            BufferPreset.LOW_LATENCY -> Raw(2_000, 12_000, 1_000, 1_500, if (lowRam) 12 else 24, 3_000)
-            BufferPreset.BALANCED -> Raw(5_000, 30_000, 2_000, 3_000, if (lowRam) 16 else 48, 6_000)
-            BufferPreset.STABLE -> Raw(15_000, 60_000, 4_000, 5_000, if (lowRam) 24 else 96, 12_000)
-            BufferPreset.CUSTOM -> Raw(custom.minSec * 1000, custom.maxSec * 1000, custom.startSec * 1000, custom.rebufferSec * 1000, custom.maxMb, 6_000)
-            BufferPreset.AUTO ->
-                if (lowRam) Raw(3_000, 15_000, 1_000, 2_000, 16, 3_000)
-                else Raw(5_000, 30_000, 1_500, 2_500, 48, 6_000)
+    fun resolve(
+        preset: BufferPreset,
+        custom: CustomBuffer,
+        heapClassMb: Int,
+        lowRam: Boolean,
+        isLive: Boolean = true,
+    ): BufferParams {
+        val raw = if (isLive) {
+            when (preset) {
+                BufferPreset.LOW_LATENCY -> Raw(2_000, 12_000, 1_000, 1_500, if (lowRam) 12 else 24, 3_000)
+                BufferPreset.BALANCED -> Raw(5_000, 30_000, 2_000, 3_000, if (lowRam) 16 else 48, 6_000)
+                BufferPreset.STABLE -> Raw(15_000, 60_000, 4_000, 5_000, if (lowRam) 24 else 96, 12_000)
+                BufferPreset.CUSTOM -> Raw(custom.minSec * 1000, custom.maxSec * 1000, custom.startSec * 1000, custom.rebufferSec * 1000, custom.maxMb, 6_000)
+                BufferPreset.AUTO ->
+                    if (lowRam) Raw(3_000, 15_000, 1_000, 2_000, 16, 3_000)
+                    else Raw(5_000, 30_000, 1_500, 2_500, 48, 6_000)
+            }
+        } else {
+            // VOD & series: YouTube-style forward runway + back-buffer in RAM so scrubbing and
+            // replaying inside buffered segments is instant without re-downloading.
+            when (preset) {
+                BufferPreset.LOW_LATENCY -> Raw(
+                    min = if (lowRam) 5_000 else 8_000,
+                    max = if (lowRam) 35_000 else 60_000,
+                    start = 500,
+                    rebuffer = 1_200,
+                    mb = if (lowRam) 20 else 64,
+                    liveOffset = 0L,
+                    back = if (lowRam) 12_000 else 20_000,
+                )
+                BufferPreset.BALANCED -> Raw(
+                    min = if (lowRam) 8_000 else 15_000,
+                    max = if (lowRam) 50_000 else 120_000,
+                    start = 1_000,
+                    rebuffer = 2_000,
+                    mb = if (lowRam) 28 else 96,
+                    liveOffset = 0L,
+                    back = if (lowRam) 15_000 else 30_000,
+                )
+                BufferPreset.STABLE -> Raw(
+                    min = if (lowRam) 12_000 else 20_000,
+                    max = if (lowRam) 75_000 else 180_000,
+                    start = 2_000,
+                    rebuffer = 3_000,
+                    mb = if (lowRam) 32 else 128,
+                    liveOffset = 0L,
+                    back = if (lowRam) 20_000 else 45_000,
+                )
+                BufferPreset.CUSTOM -> Raw(
+                    min = custom.minSec * 1000,
+                    max = maxOf(custom.maxSec * 1000, 30_000),
+                    start = custom.startSec * 1000,
+                    rebuffer = custom.rebufferSec * 1000,
+                    mb = maxOf(custom.maxMb, 48),
+                    liveOffset = 0L,
+                    back = if (lowRam) 15_000 else 30_000,
+                )
+                BufferPreset.AUTO ->
+                    if (lowRam) Raw(6_000, 45_000, 500, 1_500, 24, 0L, 15_000)
+                    else Raw(10_000, 90_000, 750, 1_500, 80, 0L, 30_000)
+            }
         }
         var clamp = ClampReason.NONE
         var max = raw.max.coerceAtLeast(1_000)
@@ -143,20 +197,39 @@ object BufferPlanner {
         var start = raw.start.coerceIn(200, min)
         var rebuffer = raw.rebuffer.coerceIn(200, max)
         if (raw.min > raw.max || raw.start > raw.min) clamp = ClampReason.ORDER
-        val heapCapMb = (heapClassMb / 4).coerceAtLeast(8)
+        val heapCapMb = if (isLive) {
+            (heapClassMb / 4).coerceAtLeast(8)
+        } else {
+            (heapClassMb * 3 / 8).coerceIn(16, 160)
+        }
         var mb = raw.mb.coerceAtLeast(4)
-        val hardCap = if (lowRam) minOf(heapCapMb, 16) else heapCapMb
+        val hardCap = if (lowRam) minOf(heapCapMb, if (isLive) 16 else 32) else heapCapMb
         if (mb > hardCap) { mb = hardCap; clamp = ClampReason.MEMORY }
-        val maxByMemoryMs = (mb.toLong() * 1_048_576L * 1_000L / WORST_BYTES_PER_SEC).toInt()
+        val bytesPerSec = if (isLive) WORST_BYTES_PER_SEC else VOD_TYPICAL_BYTES_PER_SEC
+        val maxByMemoryMs = (mb.toLong() * 1_048_576L * 1_000L / bytesPerSec).toInt()
         if (max > maxByMemoryMs) {
             max = maxByMemoryMs.coerceAtLeast(2_000)
             min = min.coerceAtMost(max); start = start.coerceAtMost(min); rebuffer = rebuffer.coerceAtMost(max)
             clamp = ClampReason.MEMORY
         }
-        return BufferParams(min, max, start, rebuffer, mb * 1_048_576, raw.liveOffset, clamp)
+        val backCap = when {
+            mb <= 24 -> 15_000
+            mb <= 48 -> 20_000
+            else -> raw.back
+        }
+        val backMs = if (isLive) 0 else raw.back.coerceIn(0, backCap)
+        return BufferParams(min, max, start, rebuffer, mb * 1_048_576, raw.liveOffset, clamp, backMs)
     }
 
-    private data class Raw(val min: Int, val max: Int, val start: Int, val rebuffer: Int, val mb: Int, val liveOffset: Long)
+    private data class Raw(
+        val min: Int,
+        val max: Int,
+        val start: Int,
+        val rebuffer: Int,
+        val mb: Int,
+        val liveOffset: Long,
+        val back: Int = 0,
+    )
 }
 
 object TrackPolicy {

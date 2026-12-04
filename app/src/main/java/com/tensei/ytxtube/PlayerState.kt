@@ -67,6 +67,10 @@ class PlayerState(private val scope: CoroutineScope) {
         private set
     var mirnahSeriesContext by mutableStateOf<MirnahSeriesContext?>(null)
         private set
+    var mirnahVodContext by mutableStateOf<MirnahVodContext?>(null)
+        private set
+    var mirnahSuggestedMovies by mutableStateOf<List<XtMovie>>(emptyList())
+        private set
     var mirnahChannelDrawerOpen by mutableStateOf(false)
     var mirnahAudioTracks by mutableStateOf<List<TrackInfo>>(emptyList())
         private set
@@ -310,17 +314,78 @@ class PlayerState(private val scope: CoroutineScope) {
         if (isMirnahItem(item)) {
             if (!item.id.startsWith("mirnah_live_")) mirnahLiveContext = null
             if (!item.id.startsWith("mirnah_ep_")) mirnahSeriesContext = null
+            if (!item.id.startsWith("mirnah_vod_")) {
+                mirnahVodContext = null
+                mirnahSuggestedMovies = emptyList()
+            }
         } else {
             mirnahLiveContext = null
             mirnahSeriesContext = null
+            mirnahVodContext = null
+            mirnahSuggestedMovies = emptyList()
         }
         known[item.id] = item
         show(item, startPlayback = true)
     }
 
+    fun openMirnahMovie(movie: XtMovie, context: MirnahVodContext, expand: Boolean = true) {
+        mirnahVodContext = context
+        mirnahSuggestedMovies = pickRandomMovies(context.movies, excludeId = movie.id)
+        mirnahLiveContext = null
+        mirnahSeriesContext = null
+        mirnahChannelDrawerOpen = false
+        mirnahEpgJob?.cancel()
+        mirnahEpgNow = null
+        mirnahEpgNext = null
+        Net.prewarm(context.xt.prewarmUrl())
+        val catName = context.categoryNames[movie.categoryId]
+        val item = movie.videoItem(context.xt, catName)
+        isMusicMode = false
+        AudioOnly.set(false)
+        if (expand) expanded = true
+        MirnahAuth.load(YTXTubeApplication.appContext)?.code?.let { code ->
+            MirnahLibraryStore.recordRecent(YTXTubeApplication.appContext, code, MirnahItemKind.VOD, movie.id)
+        }
+        if (current?.id == item.id && error == null) return
+        known[item.id] = item
+        show(item, startPlayback = true)
+    }
+
+    fun reshuffleMirnahMovies() {
+        val ctx = mirnahVodContext ?: return
+        val curId = current?.id?.removePrefix("mirnah_vod_").orEmpty()
+        mirnahSuggestedMovies = pickRandomMovies(ctx.movies, excludeId = curId)
+    }
+
+    private fun pickRandomMovies(
+        movies: List<XtMovie>,
+        excludeId: String,
+        count: Int = 24,
+    ): List<XtMovie> {
+        if (movies.isEmpty()) return emptyList()
+        if (movies.size <= count * 2) {
+            return movies.asSequence().filter { it.id != excludeId }.toList().shuffled().take(count)
+        }
+        val target = count.coerceAtMost(movies.size)
+        val picked = LinkedHashMap<String, XtMovie>(target)
+        val rng = kotlin.random.Random.Default
+        var attempts = 0
+        val maxAttempts = target * 6
+        while (picked.size < target && attempts < maxAttempts) {
+            attempts++
+            val candidate = movies[rng.nextInt(movies.size)]
+            if (candidate.id != excludeId && !picked.containsKey(candidate.id)) {
+                picked[candidate.id] = candidate
+            }
+        }
+        return picked.values.toList()
+    }
+
     fun openMirnahLive(channel: XtLive, context: MirnahLiveContext, expand: Boolean = true) {
         mirnahLiveContext = context
         mirnahSeriesContext = null
+        mirnahVodContext = null
+        mirnahSuggestedMovies = emptyList()
         mirnahChannelDrawerOpen = false
         val item = channel.videoItem(context.xt)
         isMusicMode = false
@@ -348,6 +413,8 @@ class PlayerState(private val scope: CoroutineScope) {
     fun openMirnahEpisode(episode: XtEpisode, context: MirnahSeriesContext, expand: Boolean = true) {
         mirnahSeriesContext = context
         mirnahLiveContext = null
+        mirnahVodContext = null
+        mirnahSuggestedMovies = emptyList()
         mirnahChannelDrawerOpen = false
         mirnahEpgJob?.cancel()
         mirnahEpgNow = null
@@ -1431,6 +1498,8 @@ class PlayerState(private val scope: CoroutineScope) {
         releaseMirnahSession()
         mirnahLiveContext = null
         mirnahSeriesContext = null
+        mirnahVodContext = null
+        mirnahSuggestedMovies = emptyList()
         controller?.run { stop(); clearMediaItems() }
         queue = emptyList()
         expanded = false

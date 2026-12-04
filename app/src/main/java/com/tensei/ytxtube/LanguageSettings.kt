@@ -1436,6 +1436,10 @@ object I18n {
             "mirnah_next_channel" to "القناة التالية",
             "mirnah_prev_channel" to "القناة السابقة",
             "mirnah_next_episode" to "الحلقة التالية",
+            "mirnah_more_movies" to "أفلام عشوائية",
+            "mirnah_reshuffle" to "تبديل",
+            "mirnah_episodes" to "حلقات المسلسل",
+            "mirnah_watching_now" to "تُعرض الآن",
         ),
         "zh" to mapOf(
             "tab_home" to "首页",

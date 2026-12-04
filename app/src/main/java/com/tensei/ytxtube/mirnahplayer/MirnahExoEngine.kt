@@ -39,6 +39,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.BandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
@@ -184,9 +185,15 @@ class MirnahExoEngine(
     init {
         val b = config.buffer
         val loadControl = DefaultLoadControl.Builder()
+            .setAllocator(DefaultAllocator(true, 64 * 1024))
             .setBufferDurationsMs(b.minMs, b.maxMs.coerceAtLeast(b.minMs), b.startMs, b.rebufferMs)
             .setTargetBufferBytes(b.maxBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
+            .apply {
+                if (!config.isLive && b.backBufferMs > 0) {
+                    setBackBuffer(b.backBufferMs, true)
+                }
+            }
             .build()
 
         val connectMs = if (config.isLive) 6_000L else 10_000L
