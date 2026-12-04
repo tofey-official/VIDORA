@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,6 +123,7 @@ fun MirnahScreen(
     onPlay: (VideoItem) -> Unit = {},
     onPlayLive: (XtLive, MirnahLiveContext) -> Unit = { ch, ctx -> onPlay(ch.videoItem(ctx.xt)) },
     onPlayEpisode: (XtEpisode, MirnahSeriesContext) -> Unit = { ep, ctx -> onPlay(ep.videoItem(ctx.xt, ctx.series)) },
+    onLogoutMirnah: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var session by remember { mutableStateOf<MirnahSession?>(null) }
@@ -144,17 +146,22 @@ fun MirnahScreen(
             if (active == null) {
                 MirnahLogin(contentPadding, onSearch, onAccount, onActivated = { session = it })
             } else {
-                MirnahContent(
-                    session = active,
-                    contentPadding = contentPadding,
-                    onSearch = onSearch,
-                    onAccount = onAccount,
-                    scrollToTop = scrollToTop,
-                    onPlay = onPlay,
-                    onPlayLive = onPlayLive,
-                    onPlayEpisode = onPlayEpisode,
-                    onLogout = { session = null },
-                )
+                key(active.code, active.dns, active.username, active.password) {
+                    MirnahContent(
+                        session = active,
+                        contentPadding = contentPadding,
+                        onSearch = onSearch,
+                        onAccount = onAccount,
+                        scrollToTop = scrollToTop,
+                        onPlay = onPlay,
+                        onPlayLive = onPlayLive,
+                        onPlayEpisode = onPlayEpisode,
+                        onLogout = {
+                            onLogoutMirnah()
+                            session = null
+                        },
+                    )
+                }
             }
         }
     }
@@ -189,7 +196,10 @@ private fun MirnahLogin(
             val result = withContext(Dispatchers.IO) { MirnahAuth.login(context, inputCode) }
             isLoading = false
             when (result) {
-                is MirnahLoginResult.Success -> onActivated(result.session)
+                is MirnahLoginResult.Success -> {
+                    inputCode = ""
+                    onActivated(result.session)
+                }
                 is MirnahLoginResult.Failure -> errorMessage = result.message
             }
         }
@@ -488,7 +498,7 @@ private fun MirnahContent(
         com.tensei.ytxtube.mirnahplayer.VlcNatives.preload()
     }
     val cacheDir = remember { MirnahCache.dir(context) }
-    val xt = remember(session.dns to session.username, cacheDir) {
+    val xt = remember(session, cacheDir) {
         XtreamClient(session.dns, session.username, session.password, cacheDir)
     }
     // Warm the IPTV host connection right before playback so weak networks get the
@@ -516,7 +526,7 @@ private fun MirnahContent(
     // Blue-Plus style: everything (categories + all items) downloads in one
     // sequential pass per session and is cached to disk, so re-entering this
     // screen is instant. [reloadKey] (manual refresh / retry) forces one fresh pass.
-    LaunchedEffect(session.dns, session.username, reloadKey) {
+    LaunchedEffect(session, reloadKey) {
         state = MirnahContentState.Loading
         openSeries = null
         vodCat = null
@@ -632,7 +642,7 @@ private fun MirnahContent(
         ) {
             item(key = "account") {
                 MirnahAccountStrip(session = session, onLogout = {
-                    MirnahBulk.invalidate()
+                    MirnahBulk.invalidate(bulkDir)
                     MirnahCache.clear(context)
                     MirnahAuth.logout(context)
                     onLogout()

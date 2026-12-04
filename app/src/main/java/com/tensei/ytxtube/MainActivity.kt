@@ -667,6 +667,7 @@ fun YtxTubeApp() {
                     onPlay = { player.open(it) },
                     onPlayLive = { ch, ctx -> player.openMirnahLive(ch, ctx) },
                     onPlayEpisode = { ep, ctx -> player.openMirnahEpisode(ep, ctx) },
+                    onLogoutMirnah = { if (player.isMirnah) player.close() },
                 )
             }
         }

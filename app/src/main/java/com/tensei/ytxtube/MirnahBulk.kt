@@ -6,12 +6,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import okhttp3.CacheControl
 import okhttp3.Request
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /** Fully loaded مرناة content (Blue-Plus style: one bulk pass, everything in memory). */
@@ -55,28 +57,57 @@ object MirnahBulk {
 
     @Volatile private var entry: SessionEntry? = null
 
-    fun invalidate() {
-        entry = null
-        _progress.value = null
+    private val bulkClient by lazy {
+        Net.client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
     }
 
-    /** All three wrapped disk files live in [dir]. */
+    fun invalidate(dir: File? = null) {
+        entry = null
+        _progress.value = null
+        if (dir != null) clearDisk(dir)
+    }
+
+    private fun clearDisk(dir: File) {
+        runCatching {
+            dir.listFiles()?.forEach { it.deleteRecursively() }
+        }
+    }
+
+    /** All three wrapped disk files live in [dir], bound to [xt.fingerprint]. */
     suspend fun load(xt: XtreamClient, dir: File, forceFresh: Boolean): MirnahContentData =
         withContext(Dispatchers.IO) {
-            val key = xt.prewarmUrl()
+            dir.mkdirs()
+            val key = xt.fingerprint
             val cached = entry
             if (!forceFresh && cached?.key == key) return@withContext cached.data
 
+            val fpFile = File(dir, "xtream_account.fp")
             val fileLive = File(dir, "xtream_live.json")
             val fileVod = File(dir, "xtream_vod.json")
             val fileSeries = File(dir, "xtream_series.json")
 
+            val diskFp = if (fpFile.isFile) runCatching { fpFile.readText().trim() }.getOrNull() else null
+            val sameAccountOnDisk = diskFp != null && diskFp == key
+            if (!sameAccountOnDisk) {
+                // Never fall back to cached files from a different code/server.
+                clearDisk(dir)
+                entry = null
+            }
+
             val data = runCatching {
-                downloadAll(xt, fileLive, fileVod, fileSeries)
+                downloadAll(xt, dir, fileLive, fileVod, fileSeries)
+                fpFile.writeText(key)
                 parseAll(fileLive, fileVod, fileSeries, stale = false)
             }.getOrElse { downloadError ->
-                // Panel unreachable: keep browsing on the last-good copy if we have one.
-                if (!fileLive.exists() && !fileVod.exists() && !fileSeries.exists()) throw downloadError
+                // Same-account offline fallback only: never show stale data from another account.
+                val stillSameAccount = fpFile.isFile &&
+                    runCatching { fpFile.readText().trim() }.getOrNull() == key
+                if (!stillSameAccount || (!fileLive.exists() && !fileVod.exists() && !fileSeries.exists())) {
+                    throw downloadError
+                }
                 runCatching { parseAll(fileLive, fileVod, fileSeries, stale = true) }
                     .getOrElse { throw downloadError }
             }
@@ -88,7 +119,7 @@ object MirnahBulk {
 
     // ---- download ----------------------------------------------------------
 
-    private fun downloadAll(xt: XtreamClient, fileLive: File, fileVod: File, fileSeries: File) {
+    private fun downloadAll(xt: XtreamClient, dir: File, fileLive: File, fileVod: File, fileSeries: File) {
         val bytes = AtomicLong()
         val total = AtomicLong()
 
@@ -97,8 +128,13 @@ object MirnahBulk {
         }
 
         fun download(url: String, key: String, out: BufferedOutputStream) {
-            val request = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build()
-            Net.client.newCall(request).execute().use { response ->
+            val request = Request.Builder()
+                .url(url)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("User-Agent", Net.USER_AGENT)
+                .build()
+            bulkClient.newCall(request).execute().use { response ->
+                if (response.code == 401 || response.code == 403) throw XtreamAuthException()
                 if (!response.isSuccessful) throw IOException("HTTP${response.code}")
                 val len = response.body?.contentLength() ?: -1L
                 if (len > 0) total.addAndGet(len)
@@ -118,9 +154,8 @@ object MirnahBulk {
             }
         }
 
-        fun downloadWrapped(url1: String, key1: String, url2: String, key2: String, out: File) {
-            val tmp = File(out.parentFile, out.name + ".tmp")
-            FileOutputStream(tmp).use { fos ->
+        fun downloadToStage(url1: String, key1: String, url2: String, key2: String, stage: File) {
+            FileOutputStream(stage).use { fos ->
                 BufferedOutputStream(fos, 128 * 1024).use { bos ->
                     bos.write("{\"data\":{".toByteArray())
                     download(url1, key1, bos)
@@ -129,31 +164,46 @@ object MirnahBulk {
                     bos.write("}}".toByteArray())
                 }
             }
-            if (!tmp.renameTo(out)) {
-                out.delete()
-                if (!tmp.renameTo(out)) tmp.delete()
-            }
         }
 
-        setPhase("القنوات المباشرة…")
-        downloadWrapped(
-            xt.apiUrl("get_live_categories"), "get_live_categories",
-            xt.apiUrl("get_live_streams"), "get_live_streams",
-            fileLive,
-        )
-        setPhase("الأفلام…")
-        downloadWrapped(
-            xt.apiUrl("get_vod_categories"), "get_vod_categories",
-            xt.apiUrl("get_vod_streams"), "get_vod_streams",
-            fileVod,
-        )
-        setPhase("المسلسلات…")
-        downloadWrapped(
-            xt.apiUrl("get_series_categories"), "get_series_categories",
-            xt.apiUrl("get_series"), "get_series",
-            fileSeries,
-        )
-        setPhase("جاري التحليل…")
+        val stageLive = File(dir, "xtream_live.json.new")
+        val stageVod = File(dir, "xtream_vod.json.new")
+        val stageSeries = File(dir, "xtream_series.json.new")
+        try {
+            setPhase("القنوات المباشرة…")
+            downloadToStage(
+                xt.apiUrl("get_live_categories"), "get_live_categories",
+                xt.apiUrl("get_live_streams"), "get_live_streams",
+                stageLive,
+            )
+            setPhase("الأفلام…")
+            downloadToStage(
+                xt.apiUrl("get_vod_categories"), "get_vod_categories",
+                xt.apiUrl("get_vod_streams"), "get_vod_streams",
+                stageVod,
+            )
+            setPhase("المسلسلات…")
+            downloadToStage(
+                xt.apiUrl("get_series_categories"), "get_series_categories",
+                xt.apiUrl("get_series"), "get_series",
+                stageSeries,
+            )
+            setPhase("جاري التحليل…")
+
+            fun commit(stage: File, target: File) {
+                if (!stage.renameTo(target)) {
+                    target.delete()
+                    if (!stage.renameTo(target)) throw IOException("CACHE_WRITE_FAIL")
+                }
+            }
+            commit(stageLive, fileLive)
+            commit(stageVod, fileVod)
+            commit(stageSeries, fileSeries)
+        } finally {
+            stageLive.delete()
+            stageVod.delete()
+            stageSeries.delete()
+        }
     }
 
     // ---- parse -------------------------------------------------------------
@@ -208,8 +258,18 @@ object MirnahBulk {
     }
 
     private inline fun <T> JsonReader.arrayInto(list: MutableList<T>, read: JsonReader.() -> T?) {
+        if (peek() != JsonToken.BEGIN_ARRAY) {
+            skipValue()
+            return
+        }
         beginArray()
-        while (hasNext()) read()?.let { list.add(it) }
+        while (hasNext()) {
+            if (peek() == JsonToken.BEGIN_OBJECT) {
+                read()?.let { list.add(it) }
+            } else {
+                skipValue()
+            }
+        }
         endArray()
     }
 

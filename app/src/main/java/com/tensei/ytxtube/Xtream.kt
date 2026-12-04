@@ -80,6 +80,7 @@ class XtreamClient(
 
     private val base = MirnahCodes.normalizeDns(dns)
     private val fp = MirnahCache.fingerprint(dns, username, password)
+    val fingerprint: String get() = fp
 
     /** Verify credentials; throws [XtreamAuthException] when rejected. */
     suspend fun checkAuth() {
@@ -162,7 +163,7 @@ class XtreamClient(
         val episodesJson = root.optJSONObject("episodes")
         val grouped = linkedMapOf<Int, MutableList<XtEpisode>>()
         if (episodesJson != null) {
-            val keys = (0 until episodesJson.length()).map { it.toString() }
+            val keys = episodesJson.keys().asSequence().toList()
             for (key in keys) {
                 val season = key.toIntOrNull() ?: continue
                 val arr = episodesJson.optJSONArray(key) ?: continue

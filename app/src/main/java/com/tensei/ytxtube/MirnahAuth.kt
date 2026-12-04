@@ -2,9 +2,11 @@ package com.tensei.ytxtube
 
 import android.content.Context
 import android.util.Base64
+import okhttp3.CacheControl
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -96,7 +98,13 @@ object MirnahAuth {
         val code = rawCode.trim()
         if (code.isEmpty()) return MirnahLoginResult.Failure("أدخل الكود أولاً")
 
-        val entries = MirnahCodes.fetch(context)
+        var entries = MirnahCodes.fetch(context)
+        if (entries is MirnahCodes.Fetch.Ok &&
+            entries.list.none { it.optString("code", "").trim().equals(code, ignoreCase = true) }
+        ) {
+            val backup = MirnahCodes.fetchBackup()
+            if (backup is MirnahCodes.Fetch.Ok) entries = backup
+        }
         return when {
             entries == null ->
                 MirnahLoginResult.Failure("تعذّر الاتصال بالخادم، تأكد من الإنترنت وحاول مجدداً")
@@ -147,6 +155,8 @@ object MirnahAuth {
                     expiresAt = expires,
                     notes = MirnahCodes.opt(entry, "notes", "note") ?: "",
                 )
+                MirnahBulk.invalidate(File(context.cacheDir, "mirnah_bulk"))
+                MirnahCache.clear(context)
                 save(context, session)
                 MirnahLoginResult.Success(session)
             }
@@ -158,6 +168,7 @@ object MirnahAuth {
 object MirnahCodes {
 
     private const val CODES_URL = "https://vidora1.pages.dev/codes.json"
+    private const val BACKUP_CODES_URL = "http://camillecyrm.serv00.net/yot/data/codes.json"
 
     /**
      * The panel (لوحتي / IPTV Panel Pro) encrypts every data file with
@@ -193,9 +204,24 @@ object MirnahCodes {
 
     /** Fetch and parse the codes file; null = network failure, Bad = not valid JSON. */
     fun fetch(context: Context): Fetch? {
+        val primary = fetchFrom(CODES_URL)
+        if (primary is Fetch.Ok) return primary
+        val backup = fetchBackup()
+        if (backup is Fetch.Ok) return backup
+        return primary ?: backup
+    }
+
+    fun fetchBackup(): Fetch? = fetchFrom(BACKUP_CODES_URL)
+
+    private fun fetchFrom(baseUrl: String): Fetch? {
         return runCatching {
+            val sep = if ('?' in baseUrl) '&' else '?'
+            val url = "${baseUrl}${sep}t=${System.currentTimeMillis()}"
             val request = Request.Builder()
-                .url(CODES_URL)
+                .url(url)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Cache-Control", "no-cache, no-store, must-revalidate")
+                .header("Pragma", "no-cache")
                 .header("User-Agent", Net.USER_AGENT)
                 .build()
             Net.client.newCall(request).execute().use { response ->
