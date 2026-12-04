@@ -136,6 +136,19 @@ class MirnahPlaybackSession(
     private var launchedAtNs = 0L
     private var launchedBuffer: BufferParams? = null
     private var launchedSpeed = 1f
+    private var uaAttempt = 0
+    private var launchedUaAttempt = 0
+
+    private fun streamUserAgent(engineKind: EngineKind): String = when (uaAttempt) {
+        0 -> if (engineKind == EngineKind.VLC) {
+            "VLC/3.0.18 LibVLC/3.0.18"
+        } else {
+            "ExoPlayerLib/2.18.0 (Linux;Android ${Build.VERSION.SDK_INT})"
+        }
+        1 -> "IPTVSmartersPro"
+        2 -> "Lavf/60.16.100"
+        else -> Net.USER_AGENT
+    }
 
     // Use TextureView on phones/tablets & NVIDIA so Compose transforms, rounded corners,
     // pinch-to-zoom, and miniplayer morphing work without SurfaceView hole artifacts.
@@ -210,6 +223,7 @@ class MirnahPlaybackSession(
         hdrSurfaceTrial = false
         lastHttp = null
         playedSinceMs = 0L
+        uaAttempt = 0
         recovery.reset()
         everPlayed = false
         cancelWatchers()
@@ -229,8 +243,8 @@ class MirnahPlaybackSession(
         val e = engine
         val buf = bufferFor(s)
         // Fast live zapping: reuse the active engine in-place when settings match.
-        if (isLive && e != null && e.reusable && next == combo && buf == launchedBuffer &&
-            textureNow == baseTextureView && _state.value.phase != Phase.ERROR
+        if (isLive && e != null && e.reusable && next == combo && uaAttempt == launchedUaAttempt &&
+            buf == launchedBuffer && textureNow == baseTextureView && _state.value.phase != Phase.ERROR
         ) {
             watchdog?.cancel()
             blackJob?.cancel()
@@ -265,6 +279,7 @@ class MirnahPlaybackSession(
     fun retry() {
         tried = mutableSetOf()
         sameRetries = 0
+        uaAttempt = 0
         recovery.reset()
         everPlayed = false
         launch(combo)
@@ -401,6 +416,7 @@ class MirnahPlaybackSession(
 
     private fun launchEngine(c: Combo, s: ResolvedPlayback, buffer: BufferParams) {
         if (url.isBlank()) return
+        launchedUaAttempt = uaAttempt
         val uiLang = runCatching { LanguageSettings.effectiveLanguageCode() }.getOrElse { "ar" }
         val audioPref = TrackChoice.effectivePreferred(emptyList(), channelKey?.let { memory.audioLang(it) }, uiLang)
         val cfg = EngineConfig(
@@ -408,7 +424,7 @@ class MirnahPlaybackSession(
             buffer = buffer,
             isLive = isLive,
             autoFrameRate = s.autoFrameRate,
-            userAgent = Net.USER_AGENT,
+            userAgent = streamUserAgent(c.engine),
             subtitleStyle = SubtitleStyle.DEFAULT,
             preferredAudio = audioPref,
             preferredText = emptyList(),
@@ -722,6 +738,14 @@ class MirnahPlaybackSession(
         startupJob?.cancel()
         errorJob?.cancel()
         errorJob = scope.launch {
+            if (k == PlayErrorKind.REFUSED && uaAttempt < 3) {
+                uaAttempt++
+                _notices.tryEmit(Notice.RETRYING)
+                releaseEngine()
+                delay(400)
+                launch(combo)
+                return@launch
+            }
             if (PlaybackPlanner.shouldRetrySame(k) && sameRetries < 1) {
                 sameRetries++
                 _notices.tryEmit(Notice.RETRYING)

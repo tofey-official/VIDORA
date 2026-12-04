@@ -59,8 +59,8 @@ object MirnahBulk {
 
     private val bulkClient by lazy {
         Net.client.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .build()
     }
 
