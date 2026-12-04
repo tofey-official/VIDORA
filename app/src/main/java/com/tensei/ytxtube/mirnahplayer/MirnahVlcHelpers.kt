@@ -95,6 +95,9 @@ internal class VlcStateCache {
     @Volatile var text: Tracks = Tracks()
     @Volatile var stats: EngineStats = EngineStats()
     @Volatile var lastAspect: Float = 0f
+    @Volatile var startupMark: Long = 0L
+        private set
+    @Volatile private var lastBufferingPct: Float = 0f
 
     fun onLoad() {
         timeMs = 0L
@@ -105,11 +108,20 @@ internal class VlcStateCache {
         text = Tracks()
         stats = EngineStats()
         lastAspect = 0f
+        startupMark = 0L
+        lastBufferingPct = 0f
     }
 
-    fun onTime(ms: Long) { timeMs = ms.coerceAtLeast(0L) }
-    fun onLength(ms: Long) { lengthMs = if (ms > 0) ms else -1L }
-    fun onPlaying(isPlaying: Boolean) { playing = isPlaying }
+    fun onBuffering(pct: Float) {
+        if (pct > lastBufferingPct && pct > 0f) {
+            lastBufferingPct = pct
+            startupMark++
+        }
+    }
+
+    fun onTime(ms: Long) { timeMs = ms.coerceAtLeast(0L); startupMark++ }
+    fun onLength(ms: Long) { lengthMs = if (ms > 0) ms else -1L; if (ms > 0) startupMark++ }
+    fun onPlaying(isPlaying: Boolean) { playing = isPlaying; if (isPlaying) startupMark++ }
     fun onSeek(ms: Long) { timeMs = ms.coerceAtLeast(0L) }
-    fun onVout(count: Int) { if (count > 0 && videoTracks == 0) videoTracks = 1 }
+    fun onVout(count: Int) { if (count > 0 && videoTracks == 0) videoTracks = 1; if (count > 0) startupMark++ }
 }

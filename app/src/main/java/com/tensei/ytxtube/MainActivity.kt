@@ -275,6 +275,7 @@ fun YtxTubeApp() {
     var openSearch by remember { mutableStateOf(false) }
     var openDownloads by remember { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
+    var pendingMirnahSeries by remember { mutableStateOf<XtSeries?>(null) }
     var isShortsCommentsOpen by remember { mutableStateOf(false) }
 
 
@@ -658,12 +659,21 @@ fun YtxTubeApp() {
                     onSearch = { openSearch = true },
                     onSignIn = { signingIn = true }, onAccount = { openSettings = true },
                     scrollToTop = scrollToTop[Tab.Library] ?: 0,
+                    onPlayMirnahLive = { ch, ctx -> player.openMirnahLive(ch, ctx) },
+                    onPlayMirnahMovie = { mv, ctx -> player.openMirnahMovie(mv, ctx) },
+                    onOpenMirnahSeries = { ser ->
+                        pendingMirnahSeries = ser
+                        tab = Tab.Mirnah
+                    },
                 )
                 Tab.Mirnah -> MirnahScreen(
                     contentPadding = contentPadding,
-                    onSearch = { openSearch = true },
                     onAccount = { openSettings = true },
                     scrollToTop = scrollToTop[Tab.Mirnah] ?: 0,
+                    isForeground = !player.expanded && !openSettings && openPlaylist == null &&
+                        openChannel == null && !openAllSubscriptions && !openDownloads && !openSearch,
+                    initialSeries = pendingMirnahSeries,
+                    onInitialSeriesConsumed = { pendingMirnahSeries = null },
                     onPlay = { player.open(it) },
                     onPlayLive = { ch, ctx -> player.openMirnahLive(ch, ctx) },
                     onPlayEpisode = { ep, ctx -> player.openMirnahEpisode(ep, ctx) },

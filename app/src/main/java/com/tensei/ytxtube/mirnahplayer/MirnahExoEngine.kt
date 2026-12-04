@@ -197,7 +197,7 @@ class MirnahExoEngine(
             .build()
 
         val connectMs = if (config.isLive) 6_000L else 10_000L
-        val readMs = if (config.isLive) 8_000L else 15_000L
+        val readMs = if (config.isLive) 8_000L else 20_000L
         val okClient = Net.mediaClient.newBuilder()
             .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
             .readTimeout(readMs, TimeUnit.MILLISECONDS)
@@ -563,6 +563,7 @@ class MirnahExoEngine(
     }
 
     override fun loadProgress(): Long = runCatching { player.bufferedPosition }.getOrDefault(-1L)
+    override fun startupProgress(): Long = maxOf(bytesIn.get(), loadProgress().coerceAtLeast(0L))
     override fun bytesReceived(): Long = bytesIn.get()
     override fun timestampJumps(): Long = jumps.get()
 

@@ -65,9 +65,10 @@ object PlaybackPlanner {
         return order.firstOrNull { allowed(choice, it) && it !in tried }
     }
 
-    fun shouldFallBack(kind: PlayErrorKind) = when (kind) {
+    fun shouldFallBack(kind: PlayErrorKind, isLive: Boolean = true) = when (kind) {
         PlayErrorKind.FORMAT, PlayErrorKind.DECODER, PlayErrorKind.NO_PICTURE,
         PlayErrorKind.START_TIMEOUT, PlayErrorKind.UNKNOWN -> true
+        PlayErrorKind.NETWORK -> !isLive
         else -> false
     }
 
@@ -120,9 +121,9 @@ data class BufferParams(
     val clamp: ClampReason = ClampReason.NONE,
     val backBufferMs: Int = 0,
 ) {
-    val vlcNetworkCachingMs: Int get() = maxOf(startMs, minMs.coerceAtMost(maxMs).coerceAtMost(8_000))
+    val vlcNetworkCachingMs: Int get() = maxOf(startMs, minMs.coerceAtMost(maxMs).coerceAtMost(3_500))
     val vlcLiveCachingMs: Int get() = startMs.coerceAtLeast(300)
-    val vlcFileCachingMs: Int get() = maxOf(startMs, minMs.coerceAtMost(8_000))
+    val vlcFileCachingMs: Int get() = maxOf(startMs, minMs.coerceAtMost(3_500))
 }
 
 object BufferPlanner {
@@ -209,9 +210,10 @@ object BufferPlanner {
         val maxByMemoryMs = (mb.toLong() * 1_048_576L * 1_000L / bytesPerSec).toInt()
         if (max > maxByMemoryMs) {
             max = maxByMemoryMs.coerceAtLeast(2_000)
-            min = min.coerceAtMost(max); start = start.coerceAtMost(min); rebuffer = rebuffer.coerceAtMost(max)
+            min = min.coerceAtMost(max); start = start.coerceAtMost(min); rebuffer = rebuffer.coerceAtMost(min)
             clamp = ClampReason.MEMORY
         }
+        rebuffer = rebuffer.coerceAtMost(min)
         val backCap = when {
             mb <= 24 -> 15_000
             mb <= 48 -> 20_000

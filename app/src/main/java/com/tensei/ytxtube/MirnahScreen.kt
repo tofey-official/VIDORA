@@ -2,6 +2,7 @@ package com.tensei.ytxtube
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +63,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -121,9 +124,11 @@ private val MirnahThumbGradients: List<List<Color>> = listOf(
 @Composable
 fun MirnahScreen(
     contentPadding: PaddingValues,
-    onSearch: () -> Unit,
     onAccount: () -> Unit,
     scrollToTop: Int = 0,
+    isForeground: Boolean = true,
+    initialSeries: XtSeries? = null,
+    onInitialSeriesConsumed: () -> Unit = {},
     onPlay: (VideoItem) -> Unit = {},
     onPlayLive: (XtLive, MirnahLiveContext) -> Unit = { ch, ctx -> onPlay(ch.videoItem(ctx.xt)) },
     onPlayEpisode: (XtEpisode, MirnahSeriesContext) -> Unit = { ep, ctx -> onPlay(ep.videoItem(ctx.xt, ctx.series)) },
@@ -149,15 +154,17 @@ fun MirnahScreen(
         else -> {
             val active = session
             if (active == null) {
-                MirnahLogin(contentPadding, onSearch, onAccount, onActivated = { session = it })
+                MirnahLogin(contentPadding, onAccount, onActivated = { session = it })
             } else {
                 key(active.code, active.dns, active.username, active.password) {
                     MirnahContent(
                         session = active,
                         contentPadding = contentPadding,
-                        onSearch = onSearch,
                         onAccount = onAccount,
                         scrollToTop = scrollToTop,
+                        isForeground = isForeground,
+                        initialSeries = initialSeries,
+                        onInitialSeriesConsumed = onInitialSeriesConsumed,
                         onPlay = onPlay,
                         onPlayLive = onPlayLive,
                         onPlayEpisode = onPlayEpisode,
@@ -181,7 +188,6 @@ fun MirnahScreen(
 @Composable
 private fun MirnahLogin(
     contentPadding: PaddingValues,
-    onSearch: () -> Unit,
     onAccount: () -> Unit,
     onActivated: (MirnahSession) -> Unit,
 ) {
@@ -215,7 +221,7 @@ private fun MirnahLogin(
     CollapsingHeaderLayout(
         header = {
             ScreenHeader(title = "مرناة", brandMark = false) {
-                HeaderActions(onSearch, onAccount)
+                AccountAction(onAccount)
             }
         },
     ) { top ->
@@ -483,11 +489,60 @@ private sealed interface MirnahContentState {
     ) : MirnahContentState
 }
 
-private sealed interface MirnahRecentEntry {
+internal sealed interface MirnahRecentEntry {
     data class Live(val channel: XtLive) : MirnahRecentEntry
     data class Movie(val movie: XtMovie) : MirnahRecentEntry
     data class Series(val series: XtSeries) : MirnahRecentEntry
 }
+
+private fun MirnahContentData.toReadyState(): MirnahContentState.Ready = MirnahContentState.Ready(
+    vodCats = vodCats,
+    serCats = serCats,
+    liveCats = liveCats,
+    movies = movies.groupBy { it.categoryId },
+    series = series.groupBy { it.categoryId },
+    live = live.groupBy { it.categoryId },
+    allMovies = movies,
+    allSeries = series,
+    allLive = live,
+    moviesById = movies.associateBy { it.id },
+    seriesById = series.associateBy { it.id },
+    liveById = live.associateBy { it.id },
+)
+
+internal fun buildMirnahRecentEntries(keys: List<String>, data: MirnahContentData): List<MirnahRecentEntry> {
+    if (keys.isEmpty()) return emptyList()
+    val liveById = data.live.associateBy { it.id }
+    val moviesById = data.movies.associateBy { it.id }
+    val seriesById = data.series.associateBy { it.id }
+    return keys.mapNotNull { key ->
+        when {
+            key.startsWith("live:") -> liveById[key.removePrefix("live:")]?.let { MirnahRecentEntry.Live(it) }
+            key.startsWith("vod:") -> moviesById[key.removePrefix("vod:")]?.let { MirnahRecentEntry.Movie(it) }
+            key.startsWith("ser:") -> seriesById[key.removePrefix("ser:")]?.let { MirnahRecentEntry.Series(it) }
+            else -> null
+        }
+    }
+}
+
+internal fun MirnahContentData.toLiveContext(xt: XtreamClient, categoryId: String?): MirnahLiveContext {
+    val byCat = live.groupBy { it.categoryId }
+    val ordered = liveCats.flatMap { byCat[it.id].orEmpty() }
+    val seen = ordered.map { it.id }.toHashSet()
+    return MirnahLiveContext(
+        xt = xt,
+        categories = liveCats,
+        channelsByCategory = byCat,
+        allChannels = ordered + live.filter { seen.add(it.id) },
+        currentCategoryId = categoryId,
+    )
+}
+
+internal fun MirnahContentData.toVodContext(xt: XtreamClient): MirnahVodContext = MirnahVodContext(
+    xt = xt,
+    movies = movies,
+    categoryNames = vodCats.associate { it.id to it.name },
+)
 
 /** Episodes of the currently opened series. */
 private sealed interface MirnahEpisodesState {
@@ -506,9 +561,11 @@ private data class MirnahChip(val key: String, val label: String, val isKind: Bo
 private fun MirnahContent(
     session: MirnahSession,
     contentPadding: PaddingValues,
-    onSearch: () -> Unit,
     onAccount: () -> Unit,
     scrollToTop: Int,
+    isForeground: Boolean,
+    initialSeries: XtSeries?,
+    onInitialSeriesConsumed: () -> Unit,
     onPlay: (VideoItem) -> Unit,
     onPlayLive: (XtLive, MirnahLiveContext) -> Unit,
     onPlayEpisode: (XtEpisode, MirnahSeriesContext) -> Unit,
@@ -545,65 +602,76 @@ private fun MirnahContent(
     var vodCat by rememberSaveable { mutableStateOf<String?>(null) }
     var serCat by rememberSaveable { mutableStateOf<String?>(null) }
     var liveCat by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var openSeries by remember { mutableStateOf<XtSeries?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var freshDone by remember { mutableIntStateOf(0) }
     var episodesRetry by remember { mutableIntStateOf(0) }
 
-    var state by remember { mutableStateOf<MirnahContentState>(MirnahContentState.Loading) }
+    var state by remember(session) {
+        mutableStateOf<MirnahContentState>(MirnahBulk.peek(xt)?.toReadyState() ?: MirnahContentState.Loading)
+    }
     var episodesState by remember { mutableStateOf<MirnahEpisodesState>(MirnahEpisodesState.Idle) }
 
-    // Blue-Plus style: everything (categories + all items) downloads in one
-    // sequential pass per session and is cached to disk, so re-entering this
-    // screen is instant. [reloadKey] (manual refresh / retry) forces one fresh pass.
+    LaunchedEffect(initialSeries?.id) {
+        if (initialSeries != null) {
+            selectedTab = 0
+            kind = 1
+            openSeries = initialSeries
+            searchOpen = false
+            searchQuery = ""
+            onInitialSeriesConsumed()
+        }
+    }
+
+    // Download the catalog once per code, persist to disk, and serve instant reads
+    // across app restarts and tab switches unless the user triggers manual refresh.
     LaunchedEffect(session, reloadKey) {
-        state = MirnahContentState.Loading
-        openSeries = null
-        vodCat = null
-        serCat = null
-        liveCat = null
         val forceFresh = reloadKey != freshDone
         freshDone = reloadKey
-        // Auth stays a live call (tiny): only a real rejection stops the screen;
-        // a network hiccup should not block cached content below.
-        val auth = runCatching { xt.checkAuth() }
-        if (auth.exceptionOrNull() is XtreamAuthException) {
-            state = MirnahContentState.Error(friendlyXtreamError(auth.exceptionOrNull()!!))
+        val cachedRam = if (!forceFresh) MirnahBulk.peek(xt) else null
+        if (cachedRam != null) {
+            val ready = cachedRam.toReadyState()
+            if (vodCat == null) vodCat = ready.vodCats.firstOrNull()?.id
+            if (serCat == null) serCat = ready.serCats.firstOrNull()?.id
+            if (liveCat == null) liveCat = ready.liveCats.firstOrNull()?.id
+            state = ready
+            Net.noteMediaHost(xt.prewarmUrl())
             return@LaunchedEffect
         }
+
+        val hasDisk = !forceFresh && withContext(Dispatchers.IO) { MirnahBulk.hasDiskCache(xt, bulkDir) }
+        if (forceFresh || !hasDisk) {
+            state = MirnahContentState.Loading
+            if (forceFresh) {
+                openSeries = null
+                vodCat = null
+                serCat = null
+                liveCat = null
+            }
+            val auth = runCatching { xt.checkAuth() }
+            if (auth.exceptionOrNull() is XtreamAuthException) {
+                state = MirnahContentState.Error(friendlyXtreamError(auth.exceptionOrNull()!!))
+                return@LaunchedEffect
+            }
+        }
+
         val result = runCatching {
-            // Blue-Plus style: one sequential bulk pass downloads everything to
-            // disk and streams it into memory, so every category is instant.
             val data = MirnahBulk.load(xt, bulkDir, forceFresh)
             Net.noteMediaHost(xt.prewarmUrl())
-            MirnahContentState.Ready(
-                vodCats = data.vodCats,
-                serCats = data.serCats,
-                liveCats = data.liveCats,
-                movies = data.movies.groupBy { it.categoryId },
-                series = data.series.groupBy { it.categoryId },
-                live = data.live.groupBy { it.categoryId },
-                allMovies = data.movies,
-                allSeries = data.series,
-                allLive = data.live,
-                moviesById = data.movies.associateBy { it.id },
-                seriesById = data.series.associateBy { it.id },
-                liveById = data.live.associateBy { it.id },
-            )
+            data.toReadyState()
         }
         result.fold(
             onSuccess = { ready ->
-                // Warm the host so the first tap doesn't pay DNS+TCP latency.
                 Net.prewarm(xt.prewarmUrl())
-                // Open on the first category instead of a full "الكل" dump.
-                vodCat = ready.vodCats.firstOrNull()?.id
-                serCat = ready.serCats.firstOrNull()?.id
-                liveCat = ready.liveCats.firstOrNull()?.id
+                if (vodCat == null) vodCat = ready.vodCats.firstOrNull()?.id
+                if (serCat == null) serCat = ready.serCats.firstOrNull()?.id
+                if (liveCat == null) liveCat = ready.liveCats.firstOrNull()?.id
                 state = ready
             },
-            onFailure = {
-                state = MirnahContentState.Error(friendlyXtreamError(auth.exceptionOrNull() ?: it))
+            onFailure = { err ->
+                state = MirnahContentState.Error(friendlyXtreamError(err))
             },
         )
     }
@@ -622,7 +690,6 @@ private fun MirnahContent(
     }
 
     val favKeys = MirnahLibraryStore.favoriteKeys(context, session.code)
-    val recentKeys = MirnahLibraryStore.recentKeys(context, session.code)
 
     val ready = state as? MirnahContentState.Ready
     val vodCatNames = remember(state) { ready?.vodCats?.associate { it.id to it.name } ?: emptyMap() }
@@ -678,18 +745,6 @@ private fun MirnahContent(
         )
     }
 
-    val recentEntries = remember(ready, recentKeys) {
-        if (ready == null) emptyList()
-        else recentKeys.mapNotNull { key ->
-            when {
-                key.startsWith("live:") -> ready.liveById[key.removePrefix("live:")]?.let { MirnahRecentEntry.Live(it) }
-                key.startsWith("vod:") -> ready.moviesById[key.removePrefix("vod:")]?.let { MirnahRecentEntry.Movie(it) }
-                key.startsWith("ser:") -> ready.seriesById[key.removePrefix("ser:")]?.let { MirnahRecentEntry.Series(it) }
-                else -> null
-            }
-        }
-    }
-
     // Chip rows per tab
     val chips: List<MirnahChip> = when (selectedTab) {
         0 -> {
@@ -712,11 +767,47 @@ private fun MirnahContent(
         else -> liveCat?.let { "cat:$it" } ?: "cat:null"
     }
 
+    val searchFocus = remember { FocusRequester() }
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) runCatching { searchFocus.requestFocus() }
+    }
+    BackHandler(enabled = isForeground && (searchOpen || openSeries != null)) {
+        if (searchOpen) {
+            searchOpen = false
+            searchQuery = ""
+        } else {
+            openSeries = null
+        }
+    }
+
     CollapsingHeaderLayout(
-        resetKey = listOf(scrollToTop, selectedTab, openSeries?.id),
+        resetKey = listOf(scrollToTop, selectedTab, openSeries?.id, searchOpen),
         header = {
-            ScreenHeader(title = "مرناة", brandMark = false) {
-                HeaderActions(onSearch, onAccount)
+            if (searchOpen) {
+                BackScreenHeader(onBack = { searchOpen = false; searchQuery = "" }) {
+                    MirnahSearchBar(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        modifier = Modifier.weight(1f),
+                        focusRequester = searchFocus,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    AccountAction(onAccount)
+                }
+            } else {
+                ScreenHeader(title = "مرناة", brandMark = false) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (ready != null) {
+                            CircleAction(Icons.Rounded.Search, "بحث مرناة") {
+                                searchOpen = true
+                            }
+                        }
+                        AccountAction(onAccount)
+                    }
+                }
             }
         },
     ) { top ->
@@ -724,67 +815,32 @@ private fun MirnahContent(
             contentPadding = contentPadding.withTop(top),
             modifier = Modifier.fillMaxSize(),
         ) {
-            item(key = "account") {
-                MirnahAccountStrip(session = session, onLogout = {
-                    MirnahBulk.invalidate(bulkDir)
-                    MirnahCache.clear(context)
-                    MirnahAuth.logout(context)
-                    onLogout()
-                })
-            }
-
-            if (session.notice.isNotBlank()) {
-                item(key = "notice") {
-                    MirnahNoticeStrip(session.notice)
+            if (trimmedQuery.isEmpty()) {
+                item(key = "account") {
+                    MirnahAccountStrip(session = session, onLogout = {
+                        MirnahBulk.invalidate(bulkDir)
+                        MirnahCache.clear(context)
+                        MirnahAuth.logout(context)
+                        onLogout()
+                    })
                 }
-            }
 
-            item(key = "tabs") {
-                MirnahTabRow(
-                    selected = selectedTab,
-                    onSelect = { selectedTab = it; if (it == 1) openSeries = null },
-                    onRefresh = {
-                        openSeries = null
-                        episodesRetry = 0
-                        reloadKey++
-                    },
-                    refreshing = state is MirnahContentState.Loading,
-                )
-            }
-
-            if (ready != null && (openSeries == null || selectedTab == 1)) {
-                item(key = "search_bar") {
-                    MirnahSearchBar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                    )
+                if (session.notice.isNotBlank()) {
+                    item(key = "notice") {
+                        MirnahNoticeStrip(session.notice)
+                    }
                 }
-            }
 
-            if (trimmedQuery.isEmpty() && recentEntries.isNotEmpty() && ready != null && (openSeries == null || selectedTab == 1)) {
-                item(key = "recent_rail") {
-                    MirnahRecentRail(
-                        entries = recentEntries,
-                        onOpenLive = { ch ->
-                            Net.prewarm(xt.prewarmUrl())
-                            val liveCtx = MirnahLiveContext(
-                                xt = xt,
-                                categories = ready.liveCats,
-                                channelsByCategory = ready.live,
-                                allChannels = allLiveChannels,
-                                currentCategoryId = ch.categoryId,
-                            )
-                            onPlayLive(ch, liveCtx)
+                item(key = "tabs") {
+                    MirnahTabRow(
+                        selected = selectedTab,
+                        onSelect = { selectedTab = it; if (it == 1) openSeries = null },
+                        onRefresh = {
+                            openSeries = null
+                            episodesRetry = 0
+                            reloadKey++
                         },
-                        onOpenMovie = { mv ->
-                            MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.VOD, mv.id)
-                            playMovie(mv)
-                        },
-                        onOpenSeries = { ser ->
-                            selectedTab = 0
-                            kind = 1
-                            openSeries = ser
-                        },
+                        refreshing = state is MirnahContentState.Loading,
                     )
                 }
             }
@@ -817,45 +873,6 @@ private fun MirnahContent(
 
             val resSearch = searchResults
             when {
-                openSeries != null && selectedTab == 0 -> {
-                    val series = openSeries
-                    if (series != null) {
-                        item(key = "back") {
-                            MirnahBackRow(onBack = { openSeries = null })
-                        }
-                        item(key = "series_header") {
-                            MirnahSeriesHeader(series, serCatNames[series.categoryId])
-                        }
-                        when (val eps = episodesState) {
-                            MirnahEpisodesState.Loading -> item(key = "eps_loading") { MirnahLoadingRow("جاري تحميل الحلقات…") }
-                            is MirnahEpisodesState.Error -> item(key = "eps_error") {
-                                MirnahErrorCard(eps.message, retryLabel = "إعادة المحاولة") { episodesRetry++ }
-                            }
-                            is MirnahEpisodesState.Ready -> {
-                                if (eps.info.seasons.isEmpty()) {
-                                    item(key = "eps_empty") { MirnahEmptyRow("لا توجد حلقات متاحة لهذا المسلسل") }
-                                } else {
-                                    val allSeriesEps = eps.info.seasons.flatMap { eps.info.episodes[it].orEmpty() }
-                                    eps.info.seasons.forEach { season ->
-                                        item(key = "season_$season") { MirnahSeasonHeader(season) }
-                                        items(eps.info.episodes[season].orEmpty(), key = { "e${it.id}" }) { ep ->
-                                            MirnahEpisodeRow(
-                                                episode = ep,
-                                                modifier = Modifier.animateItem(),
-                                                onClick = {
-                                                    Net.prewarm(xt.prewarmUrl())
-                                                    MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.SERIES, series.id)
-                                                    onPlayEpisode(ep, MirnahSeriesContext(xt, series, allSeriesEps))
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            MirnahEpisodesState.Idle -> {}
-                        }
-                    }
-                }
                 state is MirnahContentState.Loading -> item(key = "loading") {
                     val p = bulkProgress.value
                     MirnahLoadingRow(if (p == null) "جاري تحميل المحتوى…" else {
@@ -930,6 +947,8 @@ private fun MirnahContent(
                                         },
                                         modifier = Modifier.animateItem(),
                                         onClick = {
+                                            searchOpen = false
+                                            searchQuery = ""
                                             selectedTab = 0
                                             kind = 1
                                             openSeries = series
@@ -944,6 +963,45 @@ private fun MirnahContent(
                         } else {
                             showMoviesAndSeries()
                             showLive()
+                        }
+                    }
+                }
+                openSeries != null && selectedTab == 0 -> {
+                    val series = openSeries
+                    if (series != null) {
+                        item(key = "back") {
+                            MirnahBackRow(onBack = { openSeries = null })
+                        }
+                        item(key = "series_header") {
+                            MirnahSeriesHeader(series, serCatNames[series.categoryId])
+                        }
+                        when (val eps = episodesState) {
+                            MirnahEpisodesState.Loading -> item(key = "eps_loading") { MirnahLoadingRow("جاري تحميل الحلقات…") }
+                            is MirnahEpisodesState.Error -> item(key = "eps_error") {
+                                MirnahErrorCard(eps.message, retryLabel = "إعادة المحاولة") { episodesRetry++ }
+                            }
+                            is MirnahEpisodesState.Ready -> {
+                                if (eps.info.seasons.isEmpty()) {
+                                    item(key = "eps_empty") { MirnahEmptyRow("لا توجد حلقات متاحة لهذا المسلسل") }
+                                } else {
+                                    val allSeriesEps = eps.info.seasons.flatMap { eps.info.episodes[it].orEmpty() }
+                                    eps.info.seasons.forEach { season ->
+                                        item(key = "season_$season") { MirnahSeasonHeader(season) }
+                                        items(eps.info.episodes[season].orEmpty(), key = { "e${it.id}" }) { ep ->
+                                            MirnahEpisodeRow(
+                                                episode = ep,
+                                                modifier = Modifier.animateItem(),
+                                                onClick = {
+                                                    Net.prewarm(xt.prewarmUrl())
+                                                    MirnahLibraryStore.recordRecent(context, session.code, MirnahItemKind.SERIES, series.id)
+                                                    onPlayEpisode(ep, MirnahSeriesContext(xt, series, allSeriesEps))
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            MirnahEpisodesState.Idle -> {}
                         }
                     }
                 }
@@ -1620,26 +1678,26 @@ private fun MirnahNoticeStrip(notice: String) {
 private fun MirnahSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
 ) {
     val c = MaterialTheme.colorScheme
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.surfaceContainerHigh.copy(alpha = 0.72f))
-            .border(1.dp, c.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(c.surfaceContainerHigh.copy(alpha = 0.85f))
+            .border(1.dp, c.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.Search, contentDescription = null, tint = c.onSurfaceVariant, modifier = Modifier.size(19.dp))
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = c.onSurfaceVariant, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(
-                    text = "ابحث في القنوات والأفلام والمسلسلات…",
+                    text = "ابحث في مرناة…",
                     color = c.onSurfaceVariant.copy(alpha = 0.7f),
-                    fontSize = 13.sp,
+                    fontSize = 13.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1650,11 +1708,15 @@ private fun MirnahSearchBar(
                 singleLine = true,
                 textStyle = TextStyle(
                     color = c.onSurface,
-                    fontSize = 13.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                 ),
                 cursorBrush = SolidColor(c.primary),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = if (focusRequester != null) {
+                    Modifier.fillMaxWidth().focusRequester(focusRequester)
+                } else {
+                    Modifier.fillMaxWidth()
+                },
             )
         }
         if (query.isNotEmpty()) {
@@ -1684,21 +1746,24 @@ private fun MirnahSectionTitle(title: String) {
 }
 
 @Composable
-private fun MirnahRecentRail(
+internal fun MirnahRecentRail(
     entries: List<MirnahRecentEntry>,
     onOpenLive: (XtLive) -> Unit,
     onOpenMovie: (XtMovie) -> Unit,
     onOpenSeries: (XtSeries) -> Unit,
+    showHeading: Boolean = true,
 ) {
     val c = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp)) {
-        Text(
-            text = "شوهد مؤخراً",
-            color = c.onSurface,
-            fontWeight = FontWeight.Bold,
-            fontSize = 13.5.sp,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
+        if (showHeading) {
+            Text(
+                text = "شوهد مؤخراً",
+                color = c.onSurface,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),

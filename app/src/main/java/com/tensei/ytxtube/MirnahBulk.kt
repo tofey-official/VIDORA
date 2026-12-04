@@ -76,13 +76,49 @@ object MirnahBulk {
         }
     }
 
-    /** All three wrapped disk files live in [dir], bound to [xt.fingerprint]. */
+    /** Returns in-memory cached catalog for [xt] when already loaded in this process. */
+    fun peek(xt: XtreamClient): MirnahContentData? =
+        entry?.takeIf { it.key == xt.fingerprint }?.data
+
+    /** True when all three bulk JSON files for [xt] are already present on disk. */
+    fun hasDiskCache(xt: XtreamClient, dir: File): Boolean {
+        val fpFile = File(dir, "xtream_account.fp")
+        val diskFp = if (fpFile.isFile) runCatching { fpFile.readText().trim() }.getOrNull() else null
+        if (diskFp != xt.fingerprint) return false
+        val fileLive = File(dir, "xtream_live.json")
+        val fileVod = File(dir, "xtream_vod.json")
+        val fileSeries = File(dir, "xtream_series.json")
+        return fileLive.isFile && fileLive.length() > 0L &&
+            fileVod.isFile && fileVod.length() > 0L &&
+            fileSeries.isFile && fileSeries.length() > 0L
+    }
+
+    /** Loads from in-memory or disk cache without hitting the network (used by Library history). */
+    suspend fun loadCachedOnly(xt: XtreamClient, dir: File): MirnahContentData? =
+        withContext(Dispatchers.IO) {
+            val key = xt.fingerprint
+            entry?.takeIf { it.key == key }?.let { return@withContext it.data }
+            if (!hasDiskCache(xt, dir)) return@withContext null
+            val fileLive = File(dir, "xtream_live.json")
+            val fileVod = File(dir, "xtream_vod.json")
+            val fileSeries = File(dir, "xtream_series.json")
+            runCatching { parseAll(fileLive, fileVod, fileSeries, stale = false) }
+                .onSuccess { entry = SessionEntry(key, it) }
+                .getOrNull()
+        }
+
+    /**
+     * All three wrapped disk files live in [dir], bound to [xt.fingerprint].
+     * Once downloaded for a code, future opens parse straight from disk without
+     * re-downloading unless [forceFresh] is true (explicit manual refresh).
+     */
     suspend fun load(xt: XtreamClient, dir: File, forceFresh: Boolean): MirnahContentData =
         withContext(Dispatchers.IO) {
             dir.mkdirs()
             val key = xt.fingerprint
-            val cached = entry
-            if (!forceFresh && cached?.key == key) return@withContext cached.data
+            if (!forceFresh) {
+                entry?.takeIf { it.key == key }?.let { return@withContext it.data }
+            }
 
             val fpFile = File(dir, "xtream_account.fp")
             val fileLive = File(dir, "xtream_live.json")
@@ -90,14 +126,15 @@ object MirnahBulk {
             val fileSeries = File(dir, "xtream_series.json")
 
             val diskFp = if (fpFile.isFile) runCatching { fpFile.readText().trim() }.getOrNull() else null
-            val sameAccountOnDisk = diskFp != null && diskFp == key
-            if (!sameAccountOnDisk) {
+            val fpMatches = diskFp != null && diskFp == key
+            val hasFullDiskCache = fpMatches && hasDiskCache(xt, dir)
+            if (!fpMatches) {
                 // Never fall back to cached files from a different code/server.
                 clearDisk(dir)
                 entry = null
             }
 
-            val data = runCatching {
+            fun downloadAndParse(): MirnahContentData = runCatching {
                 downloadAll(xt, dir, fileLive, fileVod, fileSeries)
                 fpFile.writeText(key)
                 parseAll(fileLive, fileVod, fileSeries, stale = false)
@@ -110,6 +147,13 @@ object MirnahBulk {
                 }
                 runCatching { parseAll(fileLive, fileVod, fileSeries, stale = true) }
                     .getOrElse { throw downloadError }
+            }
+
+            val data = if (!forceFresh && hasFullDiskCache) {
+                runCatching { parseAll(fileLive, fileVod, fileSeries, stale = false) }
+                    .getOrElse { downloadAndParse() }
+            } else {
+                downloadAndParse()
             }
 
             entry = SessionEntry(key, data)

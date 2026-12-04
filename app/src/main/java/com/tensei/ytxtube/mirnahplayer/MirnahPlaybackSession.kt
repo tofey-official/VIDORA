@@ -665,16 +665,22 @@ class MirnahPlaybackSession(
 
     private fun armStartup(e: PlayerEngine) {
         startupJob?.cancel()
-        val step = if ((presetOverride ?: currentSettings().bufferPreset) == BufferPreset.STABLE) STARTUP_SLOW_MS else STARTUP_MS
+        val preset = presetOverride ?: currentSettings().bufferPreset
+        val step = when {
+            !isLive -> STARTUP_VOD_MS
+            preset == BufferPreset.STABLE -> STARTUP_SLOW_MS
+            else -> STARTUP_MS
+        }
+        val maxWait = if (isLive) STARTUP_MAX_MS else STARTUP_VOD_MAX_MS
         startupJob = scope.launch {
-            var last = e.loadProgress()
+            var last = e.startupProgress()
             var waited = 0L
             while (true) {
                 delay(step)
                 waited += step
                 if (firstFrame || engine !== e) return@launch
-                val p = e.loadProgress()
-                if (p > last && waited < STARTUP_MAX_MS) {
+                val p = e.startupProgress()
+                if (p > last && waited < maxWait) {
                     last = p
                     continue
                 }
@@ -689,7 +695,7 @@ class MirnahPlaybackSession(
     }
 
     private fun fallbackAfter(kind: PlayErrorKind): Combo? {
-        if (!PlaybackPlanner.shouldFallBack(kind)) return null
+        if (!PlaybackPlanner.shouldFallBack(kind, isLive = isLive)) return null
         val choice = currentSettings().engine
         val skipSame = if (kind == PlayErrorKind.START_TIMEOUT) {
             setOf(Combo(EngineKind.EXO, DecoderMode.SOFTWARE), Combo(EngineKind.VLC, DecoderMode.SOFTWARE))
@@ -742,7 +748,8 @@ class MirnahPlaybackSession(
                 launch(combo)
                 return@launch
             }
-            if (PlaybackPlanner.shouldRetrySame(k) && sameRetries < 1) {
+            val maxRetries = if (isLive) 1 else 2
+            if (PlaybackPlanner.shouldRetrySame(k) && sameRetries < maxRetries) {
                 sameRetries++
                 _notices.tryEmit(Notice.RETRYING)
                 releaseEngine()
@@ -853,5 +860,7 @@ class MirnahPlaybackSession(
         const val STARTUP_MS = 15_000L
         const val STARTUP_SLOW_MS = 25_000L
         const val STARTUP_MAX_MS = 90_000L
+        const val STARTUP_VOD_MS = 25_000L
+        const val STARTUP_VOD_MAX_MS = 120_000L
     }
 }

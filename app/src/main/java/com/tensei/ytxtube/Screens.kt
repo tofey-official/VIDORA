@@ -589,7 +589,11 @@ fun LibraryScreen(
     onSignIn: () -> Unit,
     onAccount: () -> Unit,
     scrollToTop: Int = 0,
+    onPlayMirnahLive: (XtLive, MirnahLiveContext) -> Unit = { _, _ -> },
+    onPlayMirnahMovie: (XtMovie, MirnahVodContext) -> Unit = { _, _ -> },
+    onOpenMirnahSeries: (XtSeries) -> Unit = {},
 ) {
+    val context = LocalContext.current
     val signedIn = Account.signedIn
     LaunchedEffect(signedIn) {
         if (signedIn) {
@@ -598,6 +602,31 @@ fun LibraryScreen(
             if (lib.channels.isEmpty()) lib.loadChannels()
         }
     }
+
+    var mirnahSession by remember { mutableStateOf<MirnahSession?>(null) }
+    var mirnahData by remember { mutableStateOf<MirnahContentData?>(null) }
+    var mirnahXt by remember { mutableStateOf<XtreamClient?>(null) }
+    val mirnahRev = MirnahLibraryStore.revision
+    LaunchedEffect(mirnahRev) {
+        val sess = MirnahAuth.load(context)
+        mirnahSession = sess
+        if (sess == null) {
+            mirnahXt = null
+            mirnahData = null
+            return@LaunchedEffect
+        }
+        val cacheDir = MirnahCache.dir(context)
+        val xt = XtreamClient(sess.dns, sess.username, sess.password, cacheDir)
+        mirnahXt = xt
+        val bulkDir = java.io.File(context.cacheDir, "mirnah_bulk")
+        mirnahData = MirnahBulk.loadCachedOnly(xt, bulkDir)
+    }
+    val mirnahRecent = remember(mirnahSession, mirnahData, mirnahRev) {
+        val sess = mirnahSession ?: return@remember emptyList()
+        val data = mirnahData ?: return@remember emptyList()
+        buildMirnahRecentEntries(MirnahLibraryStore.recentKeys(context, sess.code), data)
+    }
+
     CollapsingHeaderLayout(
         resetKey = scrollToTop to lib.history.generation,
         header = { ScreenHeader(title = I18n.t("tab_library", "Library")) { HeaderActions(onSearch, onAccount) } },
@@ -609,7 +638,32 @@ fun LibraryScreen(
             topPadding = top,
         ) {
         LazyColumn(state = rememberScrollToTop(scrollToTop), contentPadding = contentPadding.withTop(top)) {
+            fun androidx.compose.foundation.lazy.LazyListScope.mirnahRecentSection() {
+                val data = mirnahData
+                val xt = mirnahXt
+                val sess = mirnahSession
+                if (mirnahRecent.isNotEmpty() && data != null && xt != null && sess != null) {
+                    item(key = "mirnahRecentTitle") { SectionTitle("شوهد مؤخراً — مرناة") }
+                    item(key = "mirnahRecentRail") {
+                        MirnahRecentRail(
+                            entries = mirnahRecent,
+                            showHeading = false,
+                            onOpenLive = { ch ->
+                                Net.prewarm(xt.prewarmUrl())
+                                onPlayMirnahLive(ch, data.toLiveContext(xt, ch.categoryId))
+                            },
+                            onOpenMovie = { mv ->
+                                MirnahLibraryStore.recordRecent(context, sess.code, MirnahItemKind.VOD, mv.id)
+                                onPlayMirnahMovie(mv, data.toVodContext(xt))
+                            },
+                            onOpenSeries = onOpenMirnahSeries,
+                        )
+                    }
+                }
+            }
+
             if (!signedIn) {
+                mirnahRecentSection()
                 item {
                     EmptyState(
                         icon = Icons.Rounded.VideoLibrary,
@@ -640,6 +694,7 @@ fun LibraryScreen(
                     )
                 }
             }
+            mirnahRecentSection()
 
             if (lib.channels.isNotEmpty()) {
                 item(key = "subscriptionsTitle") {

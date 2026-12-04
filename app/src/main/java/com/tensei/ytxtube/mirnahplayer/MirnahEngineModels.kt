@@ -110,6 +110,7 @@ interface PlayerEngine {
     fun limitQuality(maxHeight: Int, maxBitrateBps: Int?)
     fun stats(): EngineStats
     fun loadProgress(): Long = -1L
+    fun startupProgress(): Long = maxOf(loadProgress(), bytesReceived())
     fun renderedFrames(): Long = -1L
     fun bytesReceived(): Long = -1L
     fun timestampJumps(): Long = 0L

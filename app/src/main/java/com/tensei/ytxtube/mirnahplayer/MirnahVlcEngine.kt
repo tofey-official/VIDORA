@@ -169,7 +169,10 @@ class MirnahVlcEngine(
         }
         mp.setEventListener { e ->
             when (e.type) {
-                MediaPlayer.Event.Buffering -> _events.tryEmit(if (e.buffering >= 100f) EngineEvent.Ready else EngineEvent.Buffering)
+                MediaPlayer.Event.Buffering -> {
+                    cache.onBuffering(e.buffering)
+                    _events.tryEmit(if (e.buffering >= 100f) EngineEvent.Ready else EngineEvent.Buffering)
+                }
                 MediaPlayer.Event.Playing -> {
                     cache.onPlaying(true)
                     _events.tryEmit(EngineEvent.Ready)
@@ -301,6 +304,7 @@ class MirnahVlcEngine(
     override val isPlaying get() = !released && cache.playing
     override val positionMs get() = if (released) 0L else cache.timeMs
     override val durationMs get() = if (released) -1L else cache.lengthMs
+    override fun startupProgress(): Long = cache.startupMark
 
     private fun vlcTracks(t: VlcStateCache.Tracks): List<TrackInfo> {
         val ui = Locale(config.uiLanguage)
